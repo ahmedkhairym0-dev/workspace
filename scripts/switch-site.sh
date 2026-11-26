@@ -57,9 +57,15 @@ main() {
         IFS=$'\t' read -r app ref <<< "$line"
         [[ -n "$app" ]] || continue
         [[ -d "apps/$app" ]] && continue
+        if [[ "$app" =~ ^(frappe|erpnext|hrms)$ ]]; then
+            log_err "Required app '$app' not found in apps/. Skipping fetch to avoid downloading remote changes."
+            continue
+        fi
         run_app_step "$app" fetch fetch_app "$app" "$ref"
     done
 
+    log_info "Flushing Redis cache..."
+    flush_redis_cache
     log_info "Checking installed apps for $SITE_NAME..."
     INSTALLED_APPS="$(bench --site "$SITE_NAME" list-apps | awk 'NF {print $1}')"
     uninstall_extra_apps
@@ -85,18 +91,57 @@ main() {
     fi
     log_info "Setting active site to $SITE_NAME..."
     bench use "$SITE_NAME"
+    log_info "Flushing Redis cache..."
+    flush_redis_cache
     log_info "Running migration..."
     bench --site "$SITE_NAME" migrate
     log_info "Clearing cache..."
     bench --site "$SITE_NAME" clear-cache
     log_info "Building assets..."
-    bench build
+    local build_apps=()
+    for line in "${APP_PAIRS[@]}"; do
+        IFS=$'\t' read -r app ref <<< "$line"
+        [[ -n "$app" ]] || continue
+        [[ -n "${FAILED_APPS[$app]:-}" ]] && continue
+        build_apps+=("$app")
+    done
+    if (( ${#build_apps[@]} > 0 )); then
+        local apps_arg
+        apps_arg="$(IFS=,; echo "${build_apps[*]}")"
+        bench build --apps "$apps_arg"
+    else
+        bench build
+    fi
 
     if (( ${#FAILED_APPS[@]} > 0 )); then
         log_err "Switched to $SITE_NAME with failed apps: ${!FAILED_APPS[*]}"
         exit 1
     fi
     log_ok "Successfully switched to $SITE_NAME"
+}
+
+flush_redis_cache() {
+    if [[ -x "env/bin/python" ]]; then
+        env/bin/python - <<'PY' 2>/dev/null || true
+import json
+from pathlib import Path
+import redis
+
+url = "redis://127.0.0.1:13000"
+config = Path("sites/common_site_config.json")
+if config.is_file():
+    try:
+        url = json.loads(config.read_text()).get("redis_cache") or url
+    except Exception:
+        pass
+try:
+    redis.from_url(url).flushdb()
+except Exception:
+    pass
+PY
+    elif command -v redis-cli >/dev/null 2>&1; then
+        redis-cli -p 13000 flushdb >/dev/null 2>&1 || true
+    fi
 }
 
 uninstall_extra_apps() {
@@ -233,6 +278,17 @@ PY
 checkout_ref() {
     local app="$1" ref="$2" remote
     local app_dir="apps/$app"
+
+    if [[ "$app" =~ ^(frappe|erpnext|hrms)$ ]]; then
+        if git -C "$app_dir" show-ref --verify --quiet "refs/heads/$ref"; then
+            git -C "$app_dir" checkout "$ref"
+        elif git -C "$app_dir" show-ref --verify --quiet "refs/tags/$ref"; then
+            git -C "$app_dir" checkout --detach "refs/tags/$ref"
+        else
+            git -C "$app_dir" checkout "$ref"
+        fi
+        return
+    fi
 
     remote="$(git -C "$app_dir" remote | head -n1)" || return
     git -C "$app_dir" fetch --tags "$remote" "$ref" || return

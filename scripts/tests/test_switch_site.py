@@ -93,7 +93,7 @@ class SwitchSiteTest(unittest.TestCase):
         site_config.write_text("{}")
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
-        for tool in ("bench", "git"):
+        for tool in ("bench", "git", "redis-cli"):
             executable = bin_dir / tool
             executable.write_text(FAKE_COMMAND)
             executable.chmod(0o755)
@@ -122,12 +122,25 @@ class SwitchSiteTest(unittest.TestCase):
             ["bench", "use", "alpha.localhost"],
             ["bench", "--site", "alpha.localhost", "migrate"],
             ["bench", "--site", "alpha.localhost", "clear-cache"],
-            ["bench", "build"],
+            ["bench", "build", "--apps", "frappe,erpnext,bad,good"],
         ])
         self.assertIn(["git", "-C", "apps/frappe", "checkout", "--detach", "refs/tags/v15.64.0"], self.commands)
         self.assertFalse(any(row[:4] == ["git", "-C", "apps/frappe", "pull"] for row in self.commands))
         self.assertIn(["git", "-C", "apps/good", "checkout", "-b", "main", "FETCH_HEAD"], self.commands)
-        self.assertIn(["git", "-C", "apps/erpnext", "pull", "--ff-only", "upstream", "main"], self.commands)
+        self.assertIn(["git", "-C", "apps/erpnext", "checkout", "main"], self.commands)
+        self.assertFalse(any(row[:4] == ["git", "-C", "apps/erpnext", "pull"] for row in self.commands))
+
+    def test_cache_is_flushed_before_listing_apps_and_after_branch_changes(self):
+        result = self.switch()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        flushes = [i for i, row in enumerate(self.commands) if row == ["redis-cli", "-p", "13000", "flushdb"]]
+        self.assertEqual(len(flushes), 2)
+        list_apps = self.commands.index(["bench", "--site", "alpha.localhost", "list-apps"])
+        last_git = max(i for i, row in enumerate(self.commands) if row[0] == "git")
+        migrate = self.commands.index(["bench", "--site", "alpha.localhost", "migrate"])
+        self.assertLess(flushes[0], list_apps)
+        self.assertLess(last_git, flushes[1])
+        self.assertLess(flushes[1], migrate)
 
     def test_hostname_argument(self):
         self.assertEqual(self.switch(args=("alpha.localhost",)).returncode, 0)
@@ -151,7 +164,7 @@ class SwitchSiteTest(unittest.TestCase):
         self.assertIn(" - extra\n", result.stdout)
         self.assertIn("Skipping extra app uninstallation.", result.stdout)
         self.assertFalse(any("uninstall-app" in row for row in self.commands))
-        self.assertEqual(self.commands[-1], ["bench", "build"])
+        self.assertEqual(self.commands[-1], ["bench", "build", "--apps", "frappe,erpnext,bad,good"])
 
     def test_uninstall_defaults_to_no(self):
         result = self.switch(answers="n\n\n", EXTRA_APPS="extra")
@@ -167,7 +180,7 @@ class SwitchSiteTest(unittest.TestCase):
         result = self.switch(answers="y\ny\n", EXTRA_APPS="extra", FAIL_UNINSTALL="extra")
         self.assertEqual(result.returncode, 1)
         self.assertIn("failed apps: extra", result.stdout)
-        self.assertEqual(self.commands[-1], ["bench", "build"])
+        self.assertEqual(self.commands[-1], ["bench", "build", "--apps", "frappe,erpnext,bad,good"])
 
     def test_refused_uninstall_is_reported_as_failure(self):
         result = self.switch(answers="y\ny\n", EXTRA_APPS="extra", REFUSE_UNINSTALL="extra")
@@ -198,14 +211,14 @@ class SwitchSiteTest(unittest.TestCase):
         self.assertNotIn("Successfully switched", result.stdout)
         self.assertFalse(any(row[:3] == ["git", "-C", "apps/bad"] for row in self.commands))
         self.assertIn(["bench", "--site", "alpha.localhost", "install-app", "good"], self.commands)
-        self.assertEqual(self.commands[-1], ["bench", "build"])
+        self.assertEqual(self.commands[-1], ["bench", "build", "--apps", "frappe,erpnext,good"])
 
     def test_fetch_error_skips_later_steps_for_that_app(self):
         result = self.switch(answers="y\n", FAIL_FETCH="bad")
         self.assertEqual(result.returncode, 1)
         self.assertNotIn(["bench", "--site", "alpha.localhost", "install-app", "bad"], self.commands)
         self.assertFalse(any(row[:3] == ["git", "-C", "apps/bad"] for row in self.commands))
-        self.assertEqual(self.commands[-1], ["bench", "build"])
+        self.assertEqual(self.commands[-1], ["bench", "build", "--apps", "frappe,erpnext,good"])
 
     def test_git_errors_do_not_run_later_commands_for_the_failed_app(self):
         for step in ("fetch", "checkout", "pull"):
@@ -228,7 +241,7 @@ class SwitchSiteTest(unittest.TestCase):
                 self.log.unlink(missing_ok=True)
                 result = self.switch(answers="y\n", FAIL_BENCH=step)
                 self.assertEqual(result.returncode, 1)
-                self.assertEqual(self.commands[-1][-1], step)
+                self.assertIn(step, self.commands[-1])
                 self.assertNotIn("Successfully switched", result.stdout)
 
     def test_missing_site_stops_before_running_commands(self):

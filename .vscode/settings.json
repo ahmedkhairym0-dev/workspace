@@ -3,7 +3,6 @@
   "python.testing.pytestEnabled": true,
   "python.testing.unittestEnabled": false,
   "python.testing.pytestArgs": [
-    "frappe-bench/apps/handover",
     "-v"
   ],
   "git.repositoryScanMaxDepth": 5,

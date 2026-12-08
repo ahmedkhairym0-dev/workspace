@@ -1,6 +1,21 @@
 # US-2026-11-0641 — Separate construction resources
 
-Implementation plan for [US-2026-11-0641](US-2026-11-0641.md).
+Implementation plan for [US-2026-11-0641](US-2026-11-0641.md). The split changes which master owns a resource. The main implementation task is to update each usage according to the role it expects.
+
+## 0. Verify usage before editing
+
+Use the field inventory below as the starting point. The app-wide search found 29 fixed Links in `fabrica_construction` and additional runtime references. The supplied site snapshot listed 32 field options across installed metadata. Reconcile both sources with the effective metadata on the disposable legacy copy.
+
+- Tag each usage `work-item` or `resource-item` based on its writer, reader, and source row. Record both usages for a shared field. Mark unconfirmed historical meanings for preflight.
+- For each retargeted field, trace its schema, selectors, queries, fetches, writers, mapping callbacks, scripts, imports, and readers. Include Aljar's active hooks and overrides. Track the results in the same inventory so each field has a cutover and verification rule.
+- Capture source row IDs, quantities, rates, accounts, postings, report filters, and saved results on the legacy copy. Include submitted and cancelled documents and at least one submitted contract that can still be cancelled.
+
+| Consequence | Rule for the separation |
+| --- | --- |
+| A saved name can point to a different DocType after the split. Reports, scripts, and imports can lose the record even if its name stays the same. | Record the target DocType as well as the name where a usage supports both masters. Compare links and report results on the same records before and after cutover. |
+| Rebuilding a BOQ resource table can change the row IDs used to reverse allocations. | Migrate by saved row ID. Keep draft resource generation on its ordinary entry point. Apply price changes to existing rows where row IDs must survive. [Draft resource generation](../frappe-bench/apps/fabrica_construction/fabrica_construction/services/boq/resources.py#L82), [contract cancellation](../frappe-bench/apps/fabrica_construction/fabrica_construction/fabrica_construction/doctype/construction_contract/construction_contract.py#L2852) |
+| The resource can resolve while the work-item account defaults or selected rate change. | Keep the work-item side of transaction mappings and account selection. Compare price-list rates and future invoice submission and reversal with the legacy baseline. |
+| A legacy ID can have conflicting roles, or schema sync can complete before the data write fails. | Resolve ambiguous roles before cutover. Rehearse a dry run, a write failure, and a restore on a disposable copy. Keep site writes paused until the cutover checks pass. |
 
 ## Diagnosis
 
@@ -22,22 +37,40 @@ In `Construction Category.validate`, compare both flags with the saved values. R
 
 Match Construction Item's effective permissions for the new resource master. Check Aljar Custom Permissions, User Permissions and link search results for users with and without access. Wire Connections to the resource-side link fields. Check attachments attached to the moved resource definitions. Use category joins and the existing BOQ reference context in place of `is_a_boq_item`. Remove the old field and its metadata filters and visibility expressions after updating the consumers.
 
-## 2. Links, prices and consumers
+## 2. Separate usages in implementation order
 
-Use fixed Links for fields with one target. Keep existing field IDs. For mixed links, use the same value field as a Dynamic Link and add a companion DocType field. Restrict the companion to the two masters on the server. Use this for `Resources Item Price.construction_item` and for the existing Item and Purchase Receipt Allocation Logs construction references. Match price lookups by target type, document name and price list. Keep the previous work-item rate lookup and the legacy resource-first selection in the price form while allowing an explicit work-item price. Sync both apps' Item customizations and pass the companion type when creating allocation logs. [Frappe Dynamic Link fields](https://docs.frappe.io/framework/user/en/basics/doctypes/fieldtypes)
+Keep existing field IDs, public method names, and mapping arguments. For fixed Links, change the target at the field that carries the resource. For shared links, preserve the value field and use a Dynamic Link with a companion DocType field. Validate the two allowed masters on the server. [Frappe Dynamic Link fields](https://docs.frappe.io/framework/user/en/basics/doctypes/fieldtypes)
 
-| Consumer | Implementation |
+### 2.1 BOQ analysis, selection, and pricing
+
+| Usage to edit | Separation and check |
 | --- | --- |
-| BOQ, BOQ Child and BOQ Items Resources | Keep `BOQ Child.item_code` and `BOQ Items Resources.master_item` on Construction Item. Point `BOQ Items Resources.item_code` to Construction Resource. Update resource joins in `services/boq/resources.py` and `queries.py`. Update work-item filters in `item_population.py`, `reference_context.py`, `validation.py`, upload reference loading and BOQ client selectors. Keep text-mode and minimum-allocation checks. |
-| Saved filters and mapping dialogs | Add a one-field Construction Resource MultiSelect child for `construction_items_resources` on BOQ and BOQ Variation Order. Keep the existing child for `construction_items`. Move saved resource selector rows by parent type and field. Update the shared mapping dialog's include and exclude resource pickers and queries. [Frappe v15 Table MultiSelect control](../frappe-bench/apps/frappe/frappe/public/js/frappe/form/controls/table_multiselect.js#L148) |
-| Resources Item Price and Resources Price List | Fetch UOM and item details from the typed target. In Update BOQ, find BOQs through BOQ Child for work-item prices and BOQ Items Resources for resource prices. Use the saved price record to resolve its target type. Route shared and Aljar Update BOQ callers through the matching rate path. Update rates on existing resource rows and recalculate through the BOQ service. Keep price-list matching and verify the draft update from criterion 3. |
-| Construction Contract, Tendering Request, Construction Quotation and Contract Addendum | Keep `services/boq/mapping.py` as the shared expansion path. Retarget resource fields in contract items, split items, addendum rows and the child tables used by tender and quotation. Keep quantities, names, rates, amounts and all source links. Use the saved `boq_items_resources` row name for submission and cancellation. |
-| Construction Invoice and Variation Order | Update resource link metadata, fetches and mappings, including the plural `Variation Order Items.item_resources` field and historical rows. Keep account and dimension selection on the work-item path in `construction_controller.py` and Aljar overrides. Keep existing approval, billing, posting and reversal methods. |
-| BOQ Variation Order | Keep the existing flow classes. For Add New Scope, update resource preview, price lookup and generation. Keep the missing-analysis rejection when resource mode is on. For Update Current BOQ, preserve item eligibility, resource row references and quantity restoration. For Update Zero Qty Items, preserve promotion, allocation, inactive rows and cancellation. Resolve `item_code` as a resource and `master_item` as a work item in saved restoration data. |
-| Purchase Taxes and Charges | Retarget Aljar's `custom_item_resource` and remove the hard-coded category from both pickers. Limit the resource picker to the document rows for the selected work item. Reuse `validate_tax_item_resources` for Aljar's Variation Order save and submit paths as well as its existing contract and invoice paths. Keep the resource-mode condition and all account and charge logic. |
-| Price Variance | Keep work-item and variance-type eligibility in the existing mapping. Verify `aljar_system.override.construction_contract.make_price_variance` through its server entry point. Preserve source contract, quantities, rates and formula results. |
-| Material Needed and Material Request Item | Retarget `Material Needed Item.item_resource` and `Material Request Item.custom_construction_item_resource`. Update Aljar's `get_boq_construction_item_resource` search to read the resource master. Keep BOQ and work-item scoping. Validate the selected resource against the same allowed set on save. Preserve Material Needed mappings, purchasing-item quantities and warehouse behavior. |
-| Logs, reports and imports | Classify each persisted field by its writer, including contract and variation logs and BOQ variation cancellation snapshots. Check both apps' custom fields and Property Setters. Update BOQ Report's Item filter and Contractor Report's resource filters. Keep the invoice summary's work-item Link and resource Data column, and verify the resource values from invoice rows. Add Construction Resource to Referencing The Directly Related Linked Data and follow both fixed and typed links. Check dashboards, uploads and saved filters for old link targets. |
+| Analysis and resource generation in `services/boq/resources.py` | Keep `Construction Item Resource.parent` and `BOQ Items Resources.master_item` on the work-item side. Retarget `Construction Item Resource.item_code` and `BOQ Items Resources.item_code`. Update the resource join and name lookup in both full generation and `add_boq_item_resources_for_children`. Keep the work-item join, ratios, scrap, quantities, and existing row references. [Source](../frappe-bench/apps/fabrica_construction/fabrica_construction/services/boq/resources.py#L100) |
+| Work-item validation and lookup | Replace `is_a_boq_item` checks and fetches in `item_population.py`, `reference_context.py`, `validation.py`, `controllers/boq_upload_references.py`, BOQ forms, and related metadata. Keep `BOQ Child.item_code` and BOQ Variation Order work-row `item_code` on Construction Item. Preserve work-type scope, text mode, and minimum allocation. [Reference context](../frappe-bench/apps/fabrica_construction/fabrica_construction/services/boq/reference_context.py#L251) |
+| Saved selectors and resource picker queries | Use a resource MultiSelect child only for `construction_items_resources` on BOQ and BOQ Variation Order. Move saved selector rows by `parenttype` and `parentfield`. Update `get_construction_items_resources` and `get_items_for_construction_contract_item_resource` in `services/boq/queries.py`. Their search results are resources. Keep the work-item IDs that scope those searches. [Resource queries](../frappe-bench/apps/fabrica_construction/fabrica_construction/services/boq/queries.py#L127) |
+| Mapping dialogs and shared form visibility | Change `included_items_resource` and `excluded_items_resource` in both `boq.js` and `public/js/filters.js`. Keep `included_items` and `excluded_items` on Construction Item. In `public/js/utils.js`, make `set_item_link_fields` recognize the resource fields it already controls on BOQ, BOQ Variation Order, Contract, and Invoice. Verify text mode and both resource settings. [BOQ dialog](../frappe-bench/apps/fabrica_construction/fabrica_construction/fabrica_construction/doctype/boq/boq.js#L2097), [shared dialog](../frappe-bench/apps/fabrica_construction/fabrica_construction/public/js/filters.js#L358), [visibility helper](../frappe-bench/apps/fabrica_construction/fabrica_construction/public/js/utils.js#L210) |
+| Prices and Update BOQ | `Resources Item Price.construction_item` serves both masters. Keep the resource-first picker and support explicit work-item selection. Fetch UOM and details from the typed master. Match price list, target type, and name in BOQ work-item lookup, resource generation, and variation preview. Trace `resources_item_price.js`, shared `services/boq/mapping.py`, and Aljar `override/boq.py` through Update BOQ. Update the matching rows and recalculate through the BOQ service. Preserve work-item pricing and the original resource row IDs. [Work-item rate lookup](../frappe-bench/apps/fabrica_construction/fabrica_construction/fabrica_construction/doctype/boq/boq.js#L1563), [shared Update BOQ](../frappe-bench/apps/fabrica_construction/fabrica_construction/services/boq/mapping.py#L678), [Aljar Update BOQ](../frappe-bench/apps/aljar_system/aljar_system/override/boq.py#L165) |
+
+### 2.2 Transaction mappings and reversals
+
+| Usage to edit | Separation and check |
+| --- | --- |
+| Contract, Tendering Request, Construction Quotation, and Contract Addendum | Use `services/boq/mapping.py` for shared expansion. Trace its callers through the Aljar BOQ override and each Create action. Retarget only the resource fields in the mapped child tables. Keep quantities, names, rates, amounts, `boq_child`, and `boq_items_resources` references. Verify allocation and cancellation on the original BOQ resource row. [Mapping](../frappe-bench/apps/fabrica_construction/fabrica_construction/services/boq/mapping.py#L182), [Aljar hooks](../frappe-bench/apps/aljar_system/aljar_system/hooks.py#L295) |
+| Construction Invoice and contract Variation Order | Keep `item_code` as the work item in both mappings. Retarget invoice `item_resource`, `Variation Order Items.item_resources`, and variation log `item_resource`. Keep work-item and category defaults in `construction_controller.py` and the Aljar overrides. Follow saved contract-row references and JSON used during reversal. [Default selection](../frappe-bench/apps/fabrica_construction/fabrica_construction/controllers/construction_controller.py#L683), [variation log writer](../frappe-bench/apps/fabrica_construction/fabrica_construction/fabrica_construction/doctype/variation_order_items_logs/variation_order_items_logs.py#L114) |
+| BOQ Variation Order | For Add New Scope, update the analysis resource lookup, `_get_new_scope_resource_rates`, preview, and generation. Preserve the resource-mode rejection for missing analysis. In Update Current BOQ, keep preview and quantity updates on the original resource rows. In Update Zero Qty Items, preserve promotion, inactive rows, allocation, and cancellation. In `_restore_boq_child_resources_from_data`, fetch names for `item_code` from the resource master and `master_item` from the work-item master. [Preview](../frappe-bench/apps/fabrica_construction/fabrica_construction/fabrica_construction/doctype/boq_variation_order/boq_variation_order.py#L183), [restoration](../frappe-bench/apps/fabrica_construction/fabrica_construction/fabrica_construction/doctype/boq_variation_order/boq_variation_order.py#L771) |
+| Aljar Purchase Taxes and Charges | Keep `custom_construction_item` on Construction Item. Retarget `custom_item_resource` and replace `Category-12740` checks with selection from the document's item/resource rows. Wire the existing membership validator into Variation Order save and submit. Keep the contract and invoice calls and the resource-mode condition. [Aljar selectors](../frappe-bench/apps/aljar_system/aljar_system/public/js/utils/filter_utils.js), [validator](../frappe-bench/apps/aljar_system/aljar_system/utils/construction_taxes.py) |
+| Price Variance | Keep the contract-row work item and the work item's variance table eligibility. Preserve the mapped quantities, base rate, formula results, and requested variance type in the Aljar entry point. Check the type field separately as described in the inventory. [Mapper](../frappe-bench/apps/fabrica_construction/fabrica_construction/fabrica_construction/doctype/construction_contract/construction_contract.py#L3559) |
+
+### 2.3 External references, reporting, and imports
+
+| Usage to edit | Separation and check |
+| --- | --- |
+| Aljar Material Needed and Material Request | Retarget `Material Needed Item.item_resource` and `Material Request Item.custom_construction_item_resource`. Change the resource lookup in `get_boq_construction_item_resource` while keeping the work-item lookup on Construction Item. Use the same BOQ and work-item scope for selectors and save validation. Preserve mapping, quantities, purchasing Item links, and warehouse behavior. [Aljar lookup](../frappe-bench/apps/aljar_system/aljar_system/override/material_request.py#L373), [Material Request validation](../frappe-bench/apps/aljar_system/aljar_system/doc_events/material_request.py#L261) |
+| Item and Purchase Receipt Allocation Logs | Match both Item customizations and pass the master type with the existing reference value when creating a log. Backfill the type from verified legacy references. Keep stock items, allocation row names, and the existing purchasing and stock rules. [Allocation log writer](../frappe-bench/apps/fabrica_construction/fabrica_construction/fabrica_construction/doctype/purchase_receipt_allocation_logs/purchase_receipt_allocation_logs.py#L139) |
+| BOQ Report, Contractor Report, and invoice summary | Keep BOQ Report Master Item as a work-item selector and change Item to a resource selector. Its Python query already reads `BOQ Items Resources.master_item` and `item_code`. Retarget Contractor Report's resource search and keep the invoice summary's work-item Link and resource Data column. Compare result rows and totals on the same saved filters. [BOQ filters](../frappe-bench/apps/fabrica_construction/fabrica_construction/fabrica_construction/report/boq_report/boq_report.js#L25), [BOQ query](../frappe-bench/apps/fabrica_construction/fabrica_construction/fabrica_construction/report/boq_report/boq_report.py#L65), [contractor filter](../frappe-bench/apps/fabrica_construction/fabrica_construction/fabrica_construction/report/contractor_report/contractor_report.js#L39) |
+| Connections, related records, and site consumers | Add Construction Resource to Referencing The Directly Related Linked Data. Follow fixed and typed links in the relevant parent and child rows. Check Connections, effective permissions, Property Setters, site scripts, uploads, templates and custom reports. Retain supported import and selection behavior. [Related records report](../frappe-bench/apps/fabrica_construction/fabrica_construction/fabrica_construction/report/referencing_the_directly_related_linked_data/referencing_the_directly_related_linked_data.py#L123) |
+
+After updating the consumers, search again for `Construction Item`, its SQL table name, `is_a_boq_item`, and `Category-12740`. Review remaining matches by role. Retain legacy reads of `is_a_boq_item` in preflight and remove the field from active metadata. Confirm that resource-only callers resolve Construction Resource and work-item callers still resolve Construction Item.
 
 ### Field inventory from the supplied site snapshot
 
@@ -45,33 +78,33 @@ The site queries identified 32 fields with `options = 'Construction Item'`, 26 i
 
 | DocType from `DocField` | Planned disposition |
 | --- | --- |
-| BOQ Child | Keep `item_code` on Construction Item. |
-| BOQ Variation Order Items | Keep `item_code` on Construction Item. |
-| Construction Contract Items | Keep `item_code` on Construction Item. Move `item_resource` to Construction Resource. |
-| BOQ Items Resources | Keep `master_item` on Construction Item. Move `item_code` to Construction Resource. Preserve the allocation row name. |
-| Material Needed Item | Keep `construction_item` on Construction Item. Move `item_resource` to Construction Resource. |
-| Resources Item Price | Keep the `construction_item` value field and add the target DocType for work-item and resource prices. |
-| Variation Order Items Logs | Keep `item_code` on Construction Item. Move `item_resource` to Construction Resource. Check the embedded contract and variation rows used during reversal. |
+| BOQ Child | `work-item` · `item_code` |
+| BOQ Variation Order Items | `work-item` · `item_code` |
+| Construction Contract Items | `work-item` · `item_code`. `resource-item` · `item_resource`. |
+| BOQ Items Resources | `work-item` · `master_item`. `resource-item` · `item_code`. Preserve the allocation row name. |
+| Material Needed Item | `work-item` · `construction_item`. `resource-item` · `item_resource`. |
+| Resources Item Price | `work-item` or `resource-item` · `construction_item`. The saved target DocType determines the role. |
+| Variation Order Items Logs | `work-item` · `item_code`. `resource-item` · `item_resource`. Check embedded rows used during reversal. |
 | Construction Base Log | Verify historical values in `construction_item` against the source contract and variation. |
-| Construction Item MultiSelect | Keep `item_code` on Construction Item for work-item selectors. Move rows from the saved `construction_items_resources` field to the resource selector child. |
+| Construction Item MultiSelect | `work-item` · `item_code` under `construction_items`. `resource-item` · `item_code` under `construction_items_resources`. Move the latter to the resource selector child. |
 | Construction Invoice Deductions | Verify `item_code` alongside Aljar's `custom_construction_item`. Preserve both fields and the deduction inputs and amounts. |
 | Construction Contract Item | Verify historical values in `construction_item`. This is a separate DocType from Construction Contract Items. |
-| `Price Variance  Child` | Keep `construction_item` on Construction Item. The mapper copies the contract row's work item. |
+| `Price Variance  Child` | `work-item` · `construction_item`. The mapper copies the contract row's work item. |
 | Construction Items Block Allocation Child | Verify `item` against its allocation source and preserve the child row links. |
 | Construction Contract Items Logs | Verify historical values in `item_code` against the source contract. Preserve accounts and billing values. |
 | Price Variance | Verify `price_variance_item` against Item Price Variance and the legacy values. See the mapper discrepancy below. |
-| Variation Order Items | Keep `item_code` on Construction Item. Move `item_resources` to Construction Resource. |
-| Variation Order Construction Contract Item | Keep `item_code` on Construction Item. Check the contract-row mapping and variation upload. |
-| Purchase Receipt Allocation Logs | Keep the `construction_item` value field and add the target DocType. Preserve the log and allocation references. |
-| Construction Invoice Items | Keep `item_code` on Construction Item. Move `item_resource` to Construction Resource. |
-| Construction Item Resource | Move `item_code` to Construction Resource. Keep the existing work-item parent and analysis fields. |
+| Variation Order Items | `work-item` · `item_code`. `resource-item` · `item_resources`. |
+| Variation Order Construction Contract Item | `work-item` · `item_code`. Check mapping and upload. |
+| Purchase Receipt Allocation Logs | `work-item` or `resource-item` · `construction_item`. Copy the DocType from the Item reference. |
+| Construction Invoice Items | `work-item` · `item_code`. `resource-item` · `item_resource`. |
+| Construction Item Resource | `resource-item` · `item_code`. Keep the work-item parent and analysis fields. |
 
 | DocType from `Custom Field` | Planned disposition |
 | --- | --- |
 | Construction Invoice Deductions | Verify `custom_construction_item` independently of the standard `item_code` field. Check site scripts and legacy deduction rows. |
-| Item | Keep the `custom_construction_item` value field and add the target DocType. Update both app exports and the allocation log writer. |
-| Material Request Item | Keep `custom_construction_item` on Construction Item. Move `custom_construction_item_resource` to Construction Resource. |
-| Purchase Taxes and Charges | Keep `custom_construction_item` on Construction Item. Move `custom_item_resource` to Construction Resource. |
+| Item | `work-item` or `resource-item` · `custom_construction_item`. Update both app exports and the allocation log writer. |
+| Material Request Item | `work-item` · `custom_construction_item`. `resource-item` · `custom_construction_item_resource`. |
+| Purchase Taxes and Charges | `work-item` · `custom_construction_item`. `resource-item` · `custom_item_resource`. |
 
 For fields marked **Verify**, check the writer, the source row, and each populated target on the legacy copy. Keep confirmed work-item links. If a field has a supported resource use, choose a fixed or typed link based on the confirmed uses. Report unresolved values in preflight before any writes.
 
@@ -81,13 +114,21 @@ The repository also defines `item_code` and `item_resource` links on Constructio
 
 ## 3. Migration and rollback
 
-1. Capture a disposable legacy baseline before schema sync. Reconcile the supplied link inventory against effective metadata, including Property Setters. Inspect site Client Scripts, Server Scripts, custom and query reports, imports, and permissions. Record each supported reference by DocType, field, role and owning app. Include saved filters, attachments and payloads read during cancellation.
+Use the explicit migration on a disposable legacy copy first. Check the returned status and per-field counts after each call. `blocked` reports unresolved preflight findings. `failed` reports an execution failure and rolls back data writes. Apply after both apps' schema and customizations are synced.
+
+```sh
+bench --site LEGACY_COPY execute fabrica_construction.patches.separate_construction_resources.execute
+bench --site LEGACY_COPY execute fabrica_construction.patches.separate_construction_resources.execute --kwargs '{"dry_run": False}'
+bench --site LEGACY_COPY clear-cache
+```
+
+1. Use the reviewed inventory and disposable baseline from step 0. Include saved filters, attachments, and payloads read during cancellation. Resolve any remaining field meanings before planning the data write.
 2. Run a read-only preflight under the legacy schema. Classify by category and check the result against the old flag and usage. Use analysis children and resource columns as resource evidence. Use BOQ and other work-item columns and analysis parents as work-item evidence. Resolve mixed rows against the classified master. Report missing master or category links, groups, flag conflicts, overlapping uses, ambiguous references and target-name conflicts. Use a site-wide block for any contradiction before making data changes.
-3. Produce one deterministic mapping per resource. Prefer `old_name → same_name` in the new DocType. Report affected and skipped counts per table and field, with failing document and child-row IDs. Take a database and files backup with the deployed app revisions recorded. Pause site writes from users, queues and integrations for the cutover.
+3. Produce one deterministic mapping per resource. Prefer `old_name → same_name` in the new DocType. Report affected and skipped counts per table and field, with failing document and child-row IDs. Take a database and files backup with the deployed app revisions recorded. Finish pending construction jobs that carry legacy document data. Pause site writes from users, queues, and integrations for the cutover.
 4. Sync both apps' schema and customizations before the data write. Use an explicit site-scoped migration step after sync because Frappe v15.64.0 applies fixtures and customizations after the post-model patches. Retain the preflight information across schema sync and verify the same inputs before applying. Keep the site in maintenance until the data checks pass. [Frappe migration order](https://docs.frappe.io/framework/user/en/database-migrations), [installed migration sequence](../frappe-bench/apps/frappe/frappe/migrate.py#L115)
-5. Apply data-only changes in one transaction per site. Create the resource masters and transfer their resource details, defaults and attachments. Backfill typed links and move saved resource selections. Update resource references and restoration payloads by saved row ID. When the name is kept, a fixed Link only needs the target changed in metadata. Check the complete set of live references before removing migrated resource definitions from Construction Item. Leave accounting and transaction lifecycle methods out of the migration. [Frappe transaction model](https://docs.frappe.io/framework/user/en/api/database)
+5. Apply data-only changes in one transaction per site. Create resource masters and transfer their details, defaults, and attachments. Preserve the old name where possible. Backfill typed links and move saved resource selections. Update fixed link values when the mapped ID changes. Update restoration payloads when a stored name or target type changes. Keep all transaction rows, including BOQ resource allocations, at their saved IDs. Check the complete reference set before removing moved definitions from Construction Item. Keep financial fields and ledger rows outside the writes. [Frappe transaction model](https://docs.frappe.io/framework/user/en/api/database)
 6. Before committing, reconcile affected, skipped and error counts for every inventoried field. Check that migrated links resolve and that work-item names and allocation row IDs match the baseline. Compare document statuses, rates, quantities, amounts, account fields, posting flags and ledger balances. For a repeated run, verify existing targets and the migrated state before reporting them as skipped. A conflicting or partial state is an error.
-7. On a write failure, report the failing reference and roll back the data transaction. If schema sync fails or the release needs to be reversed after commit, restore the database and files backup with both previous app revisions. Verify the restore on the disposable copy before deployment.
+7. On a write failure, report the failing reference and roll back the data transaction. Rehearse restoring the database, files, and both previous app revisions on the disposable copy. During cutover, use the tested restore if schema sync fails or the committed migration fails verification. Clear the site cache and verify permission and link results before resuming site writes. Any recovery after reopening must preserve records written since cutover.
 
 ## 4. Verification against the story
 
@@ -104,8 +145,9 @@ Use the story's disposable staging setup and a fresh BOQ and contract per indepe
 | 10 | Dry run leaves records as found. Migration preserves draft, submitted and cancelled records and their links. A repeat creates zero duplicates. Inject an overlap and a mid-write failure on separate copies. Confirm reporting, rollback and cancellation against the original BOQ resource row. |
 | 11 | Compare all four reports against captured results. Check related documents from both masters. Call the Aljar Price Variance mapper with configured and absent types. Confirm eligible rows, requested type, quantity and adjustment formulas, and no persisted transaction. |
 
-## Release decisions and open evidence
+## Release checks
 
-- Use one coordinated release of `fabrica_construction` and the affected `aljar_system` extensions. Keep the split in these apps. Stock and purchasing changes are limited to resolving existing construction references.
-- Confirm legacy resource-only fields, saved mixed links, effective permissions, report scripts and import formats on staging. Resolve contradictory data with the site owner before cutover. Keep the migration mapping and comparison report with the release record.
-- The supplied site results confirm field options. Stored references, effective overrides, deployment and acceptance outcomes still need verification.
+- Release `fabrica_construction` and the affected `aljar_system` extensions together. Limit stock and purchasing edits to the existing construction references.
+- Close the usage inventory after checking effective permissions, saved mixed links, reports, scripts, and imports on staging. Resolve contradictions with the site owner before cutover.
+- Complete the staging dry run, migration, repeat run, and rollback rehearsal. Require equivalent allocation and invoice cancellation results and matching report results before release. Keep the mapping and comparison report with the release record.
+- Source inspection and the supplied field metadata inform this plan. Stored references, effective overrides, and staging outcomes still need verification.

@@ -98,6 +98,11 @@
     {
       "name": "",
       "branch": "",
+      "url": "git@git.fabrica-dev.com:frappe_erp/fabrica_loans.git"
+    },
+    {
+      "name": "",
+      "branch": "",
       "url": "git@git.fabrica-dev.com:frappe_erp/child_table_pagination.git"
     },
     {

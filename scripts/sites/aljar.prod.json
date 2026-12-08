@@ -68,6 +68,10 @@
     {
       "name": "handover",
       "branch": "main"
+    },
+    {
+      "name": "fabrica_loans",
+      "branch": "develop"
     }
   ]
 }

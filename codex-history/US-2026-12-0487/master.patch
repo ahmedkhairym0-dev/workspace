@@ -1,0 +1,1415 @@
+diff --git a/fabrica_construction/controllers/upload_data.py b/fabrica_construction/controllers/upload_data.py
+index b6319dd5699067f90f57391cd5961c754ef24ae5..9051f524417c330f04adc865dd78087d508396a5 100644
+--- a/fabrica_construction/controllers/upload_data.py
++++ b/fabrica_construction/controllers/upload_data.py
+@@ -176,9 +176,7 @@ class BOQValidator(BaseValidator):
+ 
+         self.df = df
+ 
+-        self.use_item_code_text = frappe.db.get_single_value(
+-            doctype="Construction Settings", fieldname="construction_item_be_text", cache=True
+-        )
++        self.use_item_code_text = self.boq._uses_item_text
+ 
+         self.errors: list[list[str]] = []
+         self.warnings: list[list[str]] = []
+diff --git a/fabrica_construction/fabrica_construction/doctype/boq/boq.js b/fabrica_construction/fabrica_construction/doctype/boq/boq.js
+index 8f7249582b0ec4fde6b10f40c1173abb49a4a64c..9cdebc9253081e95597d1a515f5792e283962190 100644
+--- a/fabrica_construction/fabrica_construction/doctype/boq/boq.js
++++ b/fabrica_construction/fabrica_construction/doctype/boq/boq.js
+@@ -4,7 +4,6 @@
+ /** Manage BOQ form actions, location and category dependencies, and child sheet uploads. */
+ 
+ frappe.provide("fabrica_construction.boq");
+-fabrica_construction.boq._item_code_text_value = undefined;
+ 
+ frappe.ui.form.on("BOQ", {
+     scope(frm) {
+@@ -28,7 +27,6 @@ frappe.ui.form.on("BOQ", {
+     },
+ 
+     setup(frm) {
+-        frm.events.setup_item_code_text(frm);
+         hide_buttons_submitted_doc(frm);
+         fabrica_construction.utils.set_accounts_filter(frm, "bill_of_quantity");
+         fabrica_construction.hierarchy_utils.setup_child_allocation_hierarchy(frm, {
+@@ -657,22 +655,13 @@ frappe.ui.form.on("BOQ", {
+         });
+     },
+ 
+-    setup_item_code_text: function (frm) {
+-        const apply = (value) => {
+-            frm.events._apply_item_code_text_visibility(frm, value);
+-        };
+-
+-        if (fabrica_construction.boq._item_code_text_value !== undefined) {
+-            apply(fabrica_construction.boq._item_code_text_value);
+-            return;
++    setup_item_code_text: async function (frm) {
++        const doc = frm.doc;
++        const value = doc.use_item_text ||
++            await frappe.db.get_single_value("Construction Settings", "construction_item_be_text");
++        if (frm.doc === doc) {
++            frm.events._apply_item_code_text_visibility(frm, cint(value));
+         }
+-
+-        frappe.db
+-            .get_single_value("Construction Settings", "construction_item_be_text")
+-            .then((value) => {
+-                fabrica_construction.boq._item_code_text_value = value;
+-                apply(fabrica_construction.boq._item_code_text_value);
+-            });
+     },
+ 
+     _apply_item_code_text_visibility: function (frm, value) {
+diff --git a/fabrica_construction/fabrica_construction/doctype/boq/boq.json b/fabrica_construction/fabrica_construction/doctype/boq/boq.json
+index 476ad46534847098b3706515cbe18fa2f362d1ef..8bc8dfae1e63b7d17e4e846390978ff300eea4dd 100644
+--- a/fabrica_construction/fabrica_construction/doctype/boq/boq.json
++++ b/fabrica_construction/fabrica_construction/doctype/boq/boq.json
+@@ -51,6 +51,7 @@
+   "total_provisional_sum_qty",
+   "section_break_mzdv",
+   "use_items_resources_in_boq",
++  "use_item_text",
+   "move_zero_quantity_items_on_submit",
+   "get_items_resources",
+   "boq_items_resources",
+@@ -261,6 +262,14 @@
+    "label": "Use Items Resources in BOQ",
+    "read_only": 1
+   },
++  {
++   "fieldname": "use_item_text",
++   "fieldtype": "Select",
++   "hidden": 1,
++   "label": "Use Item Text",
++   "options": "\n0\n1",
++   "read_only": 1
++  },
+   {
+    "bold": 1,
+    "depends_on": "eval: doc.use_items_resources_in_boq;",
+@@ -401,7 +410,7 @@
+  "index_web_pages_for_search": 1,
+  "is_submittable": 1,
+  "links": [],
+- "modified": "2026-11-29 22:57:23.622026",
++ "modified": "2026-12-17 15:11:06.602119",
+  "modified_by": "Administrator",
+  "module": "Fabrica Construction",
+  "name": "BOQ",
+diff --git a/fabrica_construction/fabrica_construction/doctype/boq/boq.py b/fabrica_construction/fabrica_construction/doctype/boq/boq.py
+index cca86685eaaa3cfe15730b2f1929b5eabd409ec8..6ef3ecdb07623620e1f4fb575adf2d18fdfde68e 100644
+--- a/fabrica_construction/fabrica_construction/doctype/boq/boq.py
++++ b/fabrica_construction/fabrica_construction/doctype/boq/boq.py
+@@ -131,6 +131,7 @@ class BOQ(Document):
+         total_amount: DF.Currency
+         units: DF.TableMultiSelect[UnitMultiSelect]
+         use_items_resources_in_boq: DF.Check
++        use_item_text: DF.Literal["", "0", "1"]
+         work_type: DF.TableMultiSelect[ConstructionCategoryMultiSelect]
+         zone: DF.Link | None
+     # end: auto-generated types
+@@ -151,6 +152,13 @@ class BOQ(Document):
+         """Use batch-loaded references only for upload previews."""
+         return getattr(self, "_upload_validation_references", frappe.db)
+ 
++    @property
++    def _uses_item_text(self) -> bool:
++        use_item_text = self.get("use_item_text")
++        if use_item_text in (None, ""):
++            use_item_text = self._validation_data.get_single_value("Construction Settings", "construction_item_be_text")
++        return bool(cint(use_item_text))
++
+     def get_error_data(self, item, error_msg, column_name=""):
+         return [
+             item.get("idx") or "",
+@@ -172,9 +180,7 @@ class BOQ(Document):
+         if not hasattr(self, "errors") or self.errors is None:
+             self.errors = []
+ 
+-        use_item_code_text = bool(
+-            frappe.db.get_single_value("Construction Settings", "construction_item_be_text")
+-        )
++        use_item_code_text = self._uses_item_text
+ 
+         missing = self._get_missing_mandatory_fields()
+         for fieldname, msg in missing:
+@@ -305,6 +311,7 @@ class BOQ(Document):
+     def before_insert(self) -> None:
+         self.setup_item_resources_in_boq()
+         if self.doctype == "BOQ":
++            self.use_item_text = cstr(cint(frappe.db.get_single_value("Construction Settings", "construction_item_be_text")))
+             setup_move_zero_quantity_items_on_submit(self)
+ 
+     def set_boq_title_in_child_rows(self) -> None:
+@@ -464,8 +471,12 @@ class BOQ(Document):
+         return errors
+ 
+     def validate_bill_of_quantity_rows(self) -> list[list[str]]:
+-        use_item_code_text = bool(
+-            self._validation_data.get_single_value("Construction Settings", "construction_item_be_text")
++        use_item_code_text = self._uses_item_text
++        can_defer_work_type = (
++            use_item_code_text
++            and self.get("doctype") == "BOQ Variation Order"
++            and self.get("variation_order_flow_type") == "Add New Scope"
++            and self.get("docstatus") == 0
+         )
+         errors: list[list[str]] = []
+ 
+@@ -525,7 +536,8 @@ class BOQ(Document):
+                 errors.append(self.get_error_data(row, "UOM does not exist.", "UOM"))
+ 
+             if not row.get("work_type"):
+-                errors.append(self.get_error_data(row, "Work Type is required.", "Work Type"))
++                if not can_defer_work_type:
++                    errors.append(self.get_error_data(row, "Work Type is required.", "Work Type"))
+             elif not self._validation_data.exists("Construction Category", row.get("work_type")):
+                 errors.append(self.get_error_data(row, "Work Type does not exist.", "Work Type"))
+             elif cint(self._validation_data.get_value("Construction Category", row.get("work_type"), "is_group")):
+@@ -619,7 +631,7 @@ class BOQ(Document):
+         return vaidate_system_structure_hierarchy(self, throw_error=throw_error) or []
+ 
+     def validate_duplicated_item_code(self) -> list[list[str]]:
+-        item_code_text = self._validation_data.get_single_value("Construction Settings", "construction_item_be_text")
++        item_code_text = self._uses_item_text
+ 
+         if item_code_text:
+             return []
+@@ -767,7 +779,7 @@ class BOQ(Document):
+ 
+     def validate_scope_for_work_type(self) -> list[list[str]]:
+         data: list[list[str]] = []
+-        item_code_text = self._validation_data.get_single_value("Construction Settings", "construction_item_be_text")
++        item_code_text = self._uses_item_text
+ 
+         if not item_code_text:
+             data.extend(self.validate_item_code_worktype())
+@@ -866,7 +878,7 @@ class BOQ(Document):
+         return data
+ 
+     def validate_item_code(self, row):
+-        item_code_text = self._validation_data.get_single_value("Construction Settings", "construction_item_be_text")
++        item_code_text = self._uses_item_text
+ 
+         if item_code_text:
+             return True
+@@ -1788,7 +1800,7 @@ class BOQ(Document):
+         )
+ 
+     def validate_item_code_text_is_unique(self) -> list[list[str]]:
+-        if not self._validation_data.get_single_value("Construction Settings", "construction_item_be_text"):
++        if not self._uses_item_text:
+             return []
+ 
+         grouped_items = get_same_values_for_documents_based_on_fieldname(
+diff --git a/fabrica_construction/fabrica_construction/doctype/boq_variation_order/allocation.py b/fabrica_construction/fabrica_construction/doctype/boq_variation_order/allocation.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..ca8d2c2fc842a806a45a01cf67f51a5548339018
+--- /dev/null
++++ b/fabrica_construction/fabrica_construction/doctype/boq_variation_order/allocation.py
+@@ -0,0 +1,71 @@
++"""Validate BOQ Variation Order filter selections and floor allocations."""
++
++import frappe
++
++
++def validate_allocation_filters(doc, project: str | None) -> None:
++    """Require each selected record to match the selected parent filters."""
++    parent_filters = {"project": project} if project else {}
++    for table, field, doctype, lookup_field in (
++        ("construction_zone", "zone", "Zone", "name"),
++        ("building_type", "building_type", "Building Type", "name"),
++        ("building", "building", "Building", "name"),
++        ("floor", "floor", "Unit", "floor"),
++        ("units", "unit", "Unit", "name"),
++    ):
++        selected = {row.get(field) for row in doc.get(table, []) if row.get(field)}
++        if not selected:
++            continue
++
++        valid = frappe.get_all(
++            doctype,
++            filters={**parent_filters, lookup_field: ["in", sorted(selected)]},
++            pluck=lookup_field,
++            distinct=True,
++        )
++        invalid = selected.difference(valid)
++        if invalid:
++            frappe.throw(
++                frappe._("Filtering: {0} does not match the selected parent allocation.").format(
++                    ", ".join(sorted(invalid))
++                )
++            )
++
++        parent_filters[field] = ["in", sorted(selected)]
++
++
++def validate_row_floors(rows, previous_rows=()) -> None:
++    """Validate new Floor allocations without rechecking unchanged mapped locations."""
++    previous_floors = {
++        row.name: (row.get("building_number"), row.get("floor"))
++        for row in previous_rows
++        if not row.get("unit")
++    }
++    floor_rows = [
++        row
++        for row in rows
++        if row.get("building_number") and row.get("floor") and not row.get("unit")
++        and (row.building_number, row.floor) != previous_floors.get(row.get("name"))
++    ]
++    if not floor_rows:
++        return
++
++    valid_pairs = {
++        (unit.building, unit.floor)
++        for unit in frappe.get_all(
++            "Unit",
++            filters={
++                "building": ["in", sorted({row.building_number for row in floor_rows})],
++                "floor": ["in", sorted({row.floor for row in floor_rows})],
++            },
++            fields=["building", "floor"],
++            distinct=True,
++        )
++    }
++    for row in floor_rows:
++        if (row.building_number, row.floor) not in valid_pairs:
++            frappe.throw(
++                frappe._("Row {0}: Floor {1} does not belong to Building {2}.").format(
++                    row.idx, row.floor, row.building_number
++                )
++            )
+diff --git a/fabrica_construction/fabrica_construction/doctype/boq_variation_order/boq_variation_order.js b/fabrica_construction/fabrica_construction/doctype/boq_variation_order/boq_variation_order.js
+index ba984ba3e817dd17c4f881976cbed5e5c13905bd..266e966302e11922cc0837accfc46689cd00e47d 100644
+--- a/fabrica_construction/fabrica_construction/doctype/boq_variation_order/boq_variation_order.js
++++ b/fabrica_construction/fabrica_construction/doctype/boq_variation_order/boq_variation_order.js
+@@ -4,7 +4,6 @@
+ /** BOQ Variation Order form events manage flow controls, child rows, and allocation hierarchy. */
+ 
+ frappe.provide("fabrica_construction.boq_variation_order");
+-fabrica_construction.boq_variation_order._item_code_text_value = undefined;
+ fabrica_construction.boq_variation_order.UPDATE_CURRENT_BOQ = "Update Current BOQ";
+ fabrica_construction.boq_variation_order.ADD_NEW_SCOPE = "Add New Scope";
+ fabrica_construction.boq_variation_order.get_field_read_only = get_boq_vo_field_read_only;
+@@ -52,6 +51,7 @@ frappe.ui.form.on("BOQ Variation Order", {
+             // BOQ VO applies its flow-specific rules in setup_boq_vo_hierarchy_row_ui.
+             read_only_enabled: false,
+         });
++        setup_boq_vo_item_code_grid(frm);
+         setup_boq_vo_hierarchy_row_ui(frm);
+         frm.events.setup_queries(frm);
+         frm.events.setup_realtime_background(frm);
+@@ -68,16 +68,30 @@ frappe.ui.form.on("BOQ Variation Order", {
+         override_upload_button(frm);
+ 
+         frm.events.prompt_for_flow_type(frm);
+-        frm.events.apply_flow_type_ui(frm);
+         frm.events.setup_buttons_style(frm);
++        frm.events.setup_item_code_text(frm);
++    },
+ 
+-        if (frm.is_new() || frm.doc.docstatus === 0) {
+-            frm.events.setup_item_code_text(frm);
+-        }
++    onload_post_render(frm) {
++        frm.events.apply_child_hierarchy_ui(frm);
++    },
++
++    async validate(frm) {
++        if (!can_add_scope_row(frm) || frm.__boq_vo_use_item_text) return;
++        await Promise.all((frm.doc.bill_of_quantity || []).map((row) => fill_boq_vo_linked_item(frm, row)));
+     },
+ 
+     async before_submit(frm) {
+-        if (!frm.__skip_zero_qty_boq_item_delete_warning) {
++        if (can_add_scope_row(frm) && frm.__boq_vo_use_item_text) {
++            const rows = (frm.doc.bill_of_quantity || []).filter((row) => !row.work_type);
++            if (rows.length) {
++                frappe.throw(__("Rows {0}: Work Type is required.", [rows.map((row) => row.idx).join(", ")]));
++            }
++        }
++        if (
++            frm.doc.variation_order_flow_type === fabrica_construction.boq_variation_order.UPDATE_CURRENT_BOQ &&
++            !frm.__skip_zero_qty_boq_item_delete_warning
++        ) {
+             const zero_qty_rows = get_zero_qty_boq_variation_order_rows(frm);
+             if (zero_qty_rows.length) {
+                 const confirmed = await show_boq_zero_qty_warning();
+@@ -205,6 +219,7 @@ frappe.ui.form.on("BOQ Variation Order", {
+         const draft_only_actions = ["get_items", "clear_all_filters"];
+         frm.__boq_vo_original_field_props = frm.__boq_vo_original_field_props || {};
+ 
++        frm.toggle_reqd("bill_of_quantity", is_update_current || is_add_new_scope);
+         frm.set_df_property("filtering_section", "hidden", is_update_current);
+         [
+             "construction_zone",
+@@ -296,7 +311,7 @@ frappe.ui.form.on("BOQ Variation Order", {
+ 
+         frm.refresh_field("bill_of_quantity");
+         frm.events.apply_child_hierarchy_ui(frm);
+-        frm.events.hide_child_table_add_row(frm);
++        frm.events.setup_child_table_buttons(frm);
+     },
+ 
+     apply_child_hierarchy_ui(frm) {
+@@ -306,7 +321,7 @@ frappe.ui.form.on("BOQ Variation Order", {
+         });
+     },
+ 
+-    hide_child_table_add_row(frm) {
++    setup_child_table_buttons(frm) {
+         const grid = frm.fields_dict.bill_of_quantity && frm.fields_dict.bill_of_quantity.grid;
+         if (!grid?.wrapper?.length) {
+             return;
+@@ -314,7 +329,8 @@ frappe.ui.form.on("BOQ Variation Order", {
+ 
+         const apply = () => {
+             const $wrapper = $(grid.wrapper);
+-            $wrapper.find(".grid-add-row, .grid-add-multiple-rows").hide();
++            $wrapper.find(".grid-add-row").toggle(can_add_scope_row(frm) && grid.is_editable());
++            $wrapper.find(".grid-add-multiple-rows").hide();
+             $wrapper.find(".grid-download-bill_of_quantity").removeClass("hidden").show();
+ 
+             if (frm.is_new()) {
+@@ -352,7 +368,7 @@ frappe.ui.form.on("BOQ Variation Order", {
+         frm.set_query("construction_zone", () => {
+             return {
+                 filters: {
+-                    project: ["in", frm.doc.project],
++                    project: frm.doc.project,
+                 },
+             };
+         });
+@@ -401,34 +417,27 @@ frappe.ui.form.on("BOQ Variation Order", {
+             return { filters };
+         });
+ 
+-        frm.set_query("floor", () => {
+-            const filters = {};
+-
+-            // Handle project (either single or multiple)
+-            if (frm.doc.project) {
+-                filters.project = Array.isArray(frm.doc.project)
+-                    ? ["in", frm.doc.project.map((p) => p.project)]
+-                    : frm.doc.project;
+-            }
+-
+-            // Handle construction zones if available
+-            if (Array.isArray(frm.doc.construction_zone) && frm.doc.construction_zone.length > 0) {
+-                const zones = frm.doc.construction_zone.map((z) => z.zone);
+-                filters.zone = ["in", zones];
+-            }
+-
+-            // Handle construction building_type if available
+-            if (Array.isArray(frm.doc.building_type) && frm.doc.building_type.length > 0) {
+-                const types = frm.doc.building_type.map((z) => z.building_type);
+-                filters.building_type = ["in", types];
+-            }
+-
+-            if (Array.isArray(frm.doc.building) && frm.doc.building.length > 0) {
+-                const buildings = frm.doc.building.map((z) => z.building);
+-                filters.building = ["in", buildings];
+-            }
+-
+-            return { filters };
++        const floor_query = "fabrica_construction.fabrica_construction.doctype.boq_variation_order.boq_variation_order.get_floor_query";
++        frm.set_query("floor", () => ({
++            query: floor_query,
++            filters: {
++                project: frm.doc.project,
++                zone: (frm.doc.construction_zone || []).map((row) => row.zone),
++                building_type: (frm.doc.building_type || []).map((row) => row.building_type),
++                building: (frm.doc.building || []).map((row) => row.building),
++            },
++        }));
++        frm.set_query("floor", "bill_of_quantity", (_doc, cdt, cdn) => {
++            const row = locals[cdt][cdn];
++            return {
++                query: floor_query,
++                filters: {
++                    project: row.project,
++                    zone: row.zone,
++                    building_type: row.building_type,
++                    building: row.building_number,
++                },
++            };
+         });
+ 
+         frm.set_query("garage", () => {
+@@ -609,195 +618,37 @@ frappe.ui.form.on("BOQ Variation Order", {
+         });
+     },
+ 
+-    setup_item_code_text: function (frm) {
+-        const apply = (value) => {
+-            frm.events._apply_item_code_text_visibility(frm, value);
+-            frm.events.apply_child_table_flow_ui(frm);
+-        };
+-
+-        if (fabrica_construction.boq_variation_order._item_code_text_value !== undefined) {
+-            apply(fabrica_construction.boq_variation_order._item_code_text_value);
+-            return;
+-        }
++    setup_item_code_text: async function (frm) {
++        const doc = frm.doc;
++        const value = doc.use_item_text ||
++            await frappe.db.get_single_value("Construction Settings", "construction_item_be_text");
++        if (frm.doc !== doc) return;
+ 
+-        frappe.db
+-            .get_single_value("Construction Settings", "construction_item_be_text")
+-            .then((value) => {
+-                fabrica_construction.boq_variation_order._item_code_text_value = value;
+-                apply(fabrica_construction.boq_variation_order._item_code_text_value);
+-            });
++        frm.__boq_vo_use_item_text = cint(value);
++        frm.events._apply_item_code_text_visibility(frm, frm.__boq_vo_use_item_text);
++        frm.events.apply_flow_type_ui(frm);
+     },
+ 
+     _apply_item_code_text_visibility: function (frm, value) {
+-        if (value) {
+-            fabrica_construction.utils.set_item_link_fields(frm, true, "hidden", value);
+-
+-            fabrica_construction.utils.set_df_property(
+-                frm,
+-                "item_code_text",
+-                true,
+-                "bill_of_quantity",
+-                "read_only",
+-                !value
+-            );
+-            fabrica_construction.utils.set_df_property(
+-                frm,
+-                "item_code_text",
+-                true,
+-                "bill_of_quantity",
+-                "hidden",
+-                !value
+-            );
+-            fabrica_construction.utils.set_df_property(
+-                frm,
+-                "item_code_text",
+-                true,
+-                "bill_of_quantity",
+-                "in_list_view",
+-                value
+-            );
+-            fabrica_construction.utils.set_df_property(
+-                frm,
+-                "item_code_text",
+-                true,
+-                "bill_of_quantity",
+-                "reqd",
+-                value
+-            );
+-            fabrica_construction.utils.set_df_property(
+-                frm,
+-                "item_code",
+-                true,
+-                "bill_of_quantity",
+-                "reqd",
+-                !value
+-            );
+-            fabrica_construction.utils.set_df_property(
+-                frm,
+-                "item_code",
+-                true,
+-                "bill_of_quantity",
+-                "read_only",
+-                value
+-            );
+-            fabrica_construction.utils.set_df_property(
+-                frm,
+-                "item_code",
+-                true,
+-                "bill_of_quantity",
+-                "hidden",
+-                value
+-            );
+-            fabrica_construction.utils.set_df_property(
+-                frm,
+-                "item_code",
+-                true,
+-                "bill_of_quantity",
+-                "in_list_view",
+-                !value
+-            );
+-
+-            fabrica_construction.utils.removeColumns(
+-                frm,
+-                ["item_code"],
+-                "bill_of_quantity"
+-            );
+-            fabrica_construction.utils.showColumns(
+-                frm,
+-                ["item_code_text"],
+-                "bill_of_quantity"
+-            );
+-
+-            frm.set_df_property("construction_items", "read_only", value);
+-            frm.set_df_property("construction_items_resources", "read_only", value);
+-
+-            frm.set_df_property("section_break_dqnn", "hidden", value);
+-
+-            frm.refresh_fields();
++        const grid = frm.fields_dict?.bill_of_quantity?.grid;
++        if (!grid || !grid.fields_map) {
++            return;
+         }
+-
+-        if (!value) {
+-            fabrica_construction.utils.set_item_link_fields(frm, true, "hidden", value);
+-
+-            fabrica_construction.utils.set_df_property(
+-                frm,
+-                "item_code",
+-                true,
+-                "bill_of_quantity",
+-                "read_only",
+-                value
+-            );
+-            fabrica_construction.utils.set_df_property(
+-                frm,
+-                "item_code",
+-                true,
+-                "bill_of_quantity",
+-                "hidden",
+-                value
+-            );
+-            fabrica_construction.utils.set_df_property(
+-                frm,
+-                "item_code",
+-                true,
+-                "bill_of_quantity",
+-                "in_list_view",
+-                !value
+-            );
+-            fabrica_construction.utils.set_df_property(
+-                frm,
+-                "item_code",
+-                true,
+-                "bill_of_quantity",
+-                "reqd",
+-                !value
+-            );
+-            fabrica_construction.utils.set_df_property(
+-                frm,
+-                "item_code_text",
+-                true,
+-                "bill_of_quantity",
+-                "read_only",
+-                !value
+-            );
+-            fabrica_construction.utils.set_df_property(
+-                frm,
+-                "item_code_text",
+-                true,
+-                "bill_of_quantity",
+-                "hidden",
+-                !value
+-            );
+-            fabrica_construction.utils.set_df_property(
+-                frm,
+-                "item_code_text",
+-                true,
+-                "bill_of_quantity",
+-                "in_list_view",
+-                value
+-            );
+-            fabrica_construction.utils.set_df_property(
+-                frm,
+-                "item_code_text",
+-                true,
+-                "bill_of_quantity",
+-                "reqd",
+-                value
+-            );
+-
+-            fabrica_construction.utils.removeColumns(
+-                frm,
+-                ["item_code_text"],
+-                "bill_of_quantity"
+-            );
+-            fabrica_construction.utils.showColumns(frm, ["item_code"], "bill_of_quantity");
+-
+-            frm.set_df_property("construction_items", "read_only", value);
+-            frm.set_df_property("construction_items_resources", "read_only", value);
+-
+-            frm.set_df_property("section_break_dqnn", "hidden", value);
+-
+-            frm.refresh_fields();
++        fabrica_construction.utils.set_item_link_fields(frm, true, "hidden", value);
++        const active_field = value ? "item_code_text" : "item_code";
++        for (const fieldname of ["item_code", "item_code_text"]) {
++            const active = fieldname === active_field ? 1 : 0;
++            grid.update_docfield_property(fieldname, "hidden", 1 - active);
++            grid.update_docfield_property(fieldname, "in_list_view", active);
++            grid.update_docfield_property(fieldname, "reqd", active);
+         }
++        grid.update_docfield_property("item_descripition", "reqd", 1);
++        grid.update_docfield_property("uom", "reqd", 1);
++        grid.reset_grid();
++
++        frm.set_df_property("construction_items", "read_only", value);
++        frm.set_df_property("construction_items_resources", "read_only", value);
++        frm.set_df_property("section_break_dqnn", "hidden", value);
+     },
+ 
+     setup_realtime_background: function (frm) {
+@@ -889,7 +740,79 @@ function setup_boq_vo_hierarchy_row_ui(frm) {
+     });
+ }
+ 
++function setup_boq_vo_item_code_grid(frm) {
++    const grid = frm.fields_dict.bill_of_quantity.grid;
++    const setup_user_defined_columns = grid.setup_user_defined_columns.bind(grid);
++    grid.setup_user_defined_columns = () => {
++        setup_user_defined_columns();
++        const active = frm.__boq_vo_use_item_text ? "item_code_text" : "item_code";
++        const inactive = active === "item_code_text" ? "item_code" : "item_code_text";
++        const active_is_configured = grid.user_defined_columns.some((column) => column.fieldname === active);
++        grid.user_defined_columns = grid.user_defined_columns
++            .filter((column) => !active_is_configured || column.fieldname !== inactive)
++            .map((column) => [active, inactive].includes(column.fieldname)
++                ? { ...grid.fields_map[active], columns: column.columns }
++                : column);
++    };
++}
++
++function can_add_scope_row(frm) {
++    return frm.doc.docstatus === 0 &&
++        frm.doc.variation_order_flow_type === fabrica_construction.boq_variation_order.ADD_NEW_SCOPE;
++}
++
++function accepts_zero_new_scope_quantity(frm) {
++    return can_add_scope_row(frm) && cint(frm.doc.__onload?.move_zero_quantity_items_on_submit);
++}
++
++function get_boq_vo_work_type(frm, work_type) {
++    const categories = frm.__boq_vo_work_types ??= new Map();
++    if (!categories.has(work_type)) {
++        categories.set(work_type, frappe.db.get_value(
++            "Construction Category", work_type, ["parent_construction_category", "is_group", "minimum_allocation_level"]
++        ).then(({ message }) => message).catch((error) => {
++            categories.delete(work_type);
++            throw error;
++        }));
++    }
++    return categories.get(work_type);
++}
++
++async function fill_boq_vo_linked_item(frm, row) {
++    const item_code = row.item_code;
++    const { doctype, name } = row;
++    if (!item_code) return;
++
++    if (!row.item_descripition || !row.uom || !row.work_type) {
++        const { message: item } = await frappe.db.get_value(
++            "Construction Item", item_code, ["description", "uom", "category"]
++        );
++        if (!item || row.item_code !== item_code || locals[doctype]?.[name] !== row) return;
++
++        await frappe.model.set_value(doctype, name, {
++            item_descripition: row.item_descripition || item.description,
++            uom: row.uom || item.uom,
++            work_type: row.work_type || item.category,
++        });
++    }
++
++    if (row.work_type && !row.scope) {
++        const work_type = row.work_type;
++        const category = await get_boq_vo_work_type(frm, work_type);
++        if (locals[doctype]?.[name] === row && row.work_type === work_type && !row.scope && category?.parent_construction_category) {
++            await frappe.model.set_value(doctype, name, "scope", category.parent_construction_category);
++        }
++    }
++}
++
+ function get_boq_vo_field_read_only(frm, row, fieldname) {
++    const item_code_field = frm.__boq_vo_use_item_text ? "item_code_text" : "item_code";
++    if (
++        can_add_scope_row(frm) && !row.boq_child &&
++        [item_code_field, "item_descripition", "uom", "scope", "work_type", "project"].includes(fieldname)
++    ) {
++        return 0;
++    }
+     if (["qty", "rate"].includes(fieldname)) return 0;
+     if (["zone", "building_type", "building_number", "floor", "unit"].includes(fieldname)) {
+         return frm.doc.variation_order_flow_type === fabrica_construction.boq_variation_order.UPDATE_CURRENT_BOQ &&
+@@ -898,9 +821,10 @@ function get_boq_vo_field_read_only(frm, row, fieldname) {
+     return 1;
+ }
+ 
+-function apply_boq_vo_hierarchy_row_ui(frm, grid_row) {
++async function apply_boq_vo_hierarchy_row_ui(frm, grid_row) {
+     const row = grid_row?.doc;
+     if (!row || frm.doc.docstatus !== 0) return;
++    const parent = frm.doc;
+ 
+     const is_update_current =
+         frm.doc.variation_order_flow_type === fabrica_construction.boq_variation_order.UPDATE_CURRENT_BOQ;
+@@ -925,16 +849,70 @@ function apply_boq_vo_hierarchy_row_ui(frm, grid_row) {
+             }
+         );
+     }
+-    if (is_add_new_scope) return;
+-    fabrica_construction.hierarchy_utils.update_item_type_of_allocations_mandotry(
+-        row.doctype,
+-        row.name,
+-        "type_of_allocations",
+-        frm
+-    );
++    const work_type = row.work_type;
++    const category = work_type ? await get_boq_vo_work_type(frm, work_type) : null;
++    if (grid_row.doc !== row || row.work_type !== work_type || frm.doc !== parent || parent.docstatus !== 0) return;
++
++    const hierarchy_utils = fabrica_construction.hierarchy_utils;
++    const actual = hierarchy_utils.infer_type_of_allocations(row);
++    const allocation_fields = hierarchy_utils.required_fields_by_allocation_type;
++    hierarchy_utils.update_item_type_of_allocations_mandotry(row.doctype, row.name, "type_of_allocations", frm);
++    const allocation_fieldnames = hierarchy_utils.structure_hierarchy.map(({ fieldname }) => fieldname);
++    const required = new Set([
++        "item_descripition", "uom",
++        ...grid_row.docfields
++            .filter((df) => df.reqd && allocation_fieldnames.includes(df.fieldname))
++            .map(({ fieldname }) => fieldname),
++    ]);
++    if (!is_add_new_scope || !frm.__boq_vo_use_item_text) required.add("work_type");
++    if (is_update_current) required.add("boq_child");
++    if (category?.parent_construction_category) required.add("scope");
++
++    const levels = hierarchy_utils.structure_hierarchy.map(({ allocation_type }) => allocation_type);
++    const minimum_labels = ["Project", "Zone", "Block", "Building Number", "Floor", "Unit"];
++    const minimum = category && !cint(category.is_group)
++        ? minimum_labels.indexOf(category.minimum_allocation_level)
++        : -1;
++    if (minimum >= 0 && levels.indexOf(actual) <= minimum) {
++        allocation_fields[levels[minimum]].forEach((field) => required.add(field));
++    }
++    if (row.floor) required.add("building_number");
++
++    // Aljar permits Floor allocations without a Building on old BOQs.
++    if ((row.floor || required.has("floor")) && globalThis.aljar_system?.hierarchy_utils?.is_old_boq(frm, row)) {
++        required.delete("building_number");
++    }
++
++    const updated_fields = ["item_descripition", "uom", "work_type", "scope", "boq_child", ...allocation_fieldnames];
++    grid_row.docfields.forEach((df) => {
++        // The row's Work Type can add requirements beyond the static allocation level.
++        if (allocation_fieldnames.includes(df.fieldname) && df.mandatory_depends_on) {
++            df.mandatory_depends_on = "";
++            grid_row.set_field_property(df.fieldname, "mandatory_depends_on", "");
++        }
++        if (updated_fields.includes(df.fieldname) && Boolean(df.reqd) !== required.has(df.fieldname)) {
++            df.reqd = Number(required.has(df.fieldname));
++            grid_row.set_field_property(df.fieldname, "reqd", df.reqd);
++        }
++        grid_row.columns[df.fieldname]?.static_area?.toggleClass("reqd", Boolean(df.reqd));
++    });
+ }
+ 
+ frappe.ui.form.on("BOQ Variation Order Items", {
++    item_code(frm, cdt, cdn) {
++        if (can_add_scope_row(frm)) return fill_boq_vo_linked_item(frm, locals[cdt][cdn]);
++    },
++
++    async work_type(frm, cdt, cdn) {
++        const row = locals[cdt][cdn];
++        const work_type = row.work_type;
++        const category = work_type ? await get_boq_vo_work_type(frm, work_type) : null;
++        if (locals[cdt]?.[cdn] === row && row.work_type === work_type) {
++            await frappe.model.set_value(cdt, cdn, "scope", category?.parent_construction_category || "");
++            await apply_boq_vo_hierarchy_row_ui(frm, frm.fields_dict.bill_of_quantity.grid.grid_rows_by_docname?.[cdn]);
++        }
++    },
++
+     project(frm, cdt, cdn) {
+         clear_boq_child_location_fields(frm, cdt, cdn, ["zone", "building_type", "building_number", "floor", "unit"]);
+         sync_boq_child_type_of_allocation_row(frm, cdt, cdn);
+@@ -956,10 +934,7 @@ frappe.ui.form.on("BOQ Variation Order Items", {
+     },
+ 
+     floor(frm, cdt, cdn) {
+-        if (
+-            frm.doc.variation_order_flow_type !== fabrica_construction.boq_variation_order.ADD_NEW_SCOPE &&
+-            !fabrica_construction.hierarchy_utils.require_building_for_floor(cdt, cdn, frm)
+-        ) {
++        if (!fabrica_construction.hierarchy_utils.require_building_for_floor(cdt, cdn, frm)) {
+             return;
+         }
+         clear_boq_child_location_fields(frm, cdt, cdn, ["unit"]);
+@@ -978,7 +953,7 @@ frappe.ui.form.on("BOQ Variation Order Items", {
+         const row = locals[cdt][cdn];
+         const row_has_source = row && (row.boq_child || row.item_code || row.item_code_text);
+ 
+-        if (!row_has_source) {
++        if (!row_has_source && !can_add_scope_row(frm)) {
+             frappe.model.clear_doc(cdt, cdn);
+             frm.refresh_field("bill_of_quantity");
+             await frm.reload_doc();
+@@ -993,11 +968,12 @@ frappe.ui.form.on("BOQ Variation Order Items", {
+     },
+ 
+     qty(frm, cdt, cdn) {
+-        let row = locals[cdt][cdn];
+-        if (flt(row.qty) <= 0 && frm.doc.variation_order_flow_type) {
++        const row = locals[cdt][cdn];
++        const qty = flt(row.qty);
++        if (frm.doc.variation_order_flow_type && (qty < 0 || (qty === 0 && !accepts_zero_new_scope_quantity(frm)))) {
+             frappe.msgprint(__("Quantity must be greater than zero."));
+         }
+-        frappe.model.set_value(cdt, cdn, "amount", flt(row.qty) * flt(row.rate));
++        frappe.model.set_value(cdt, cdn, "amount", qty * flt(row.rate));
+         frm.refresh_field("bill_of_quantity");
+ 
+         calculate_total_amount(frm);
+@@ -1213,6 +1189,8 @@ function override_upload_button(frm) {
+ }
+ 
+ async function validate_uploaded_data(frm, data, append_to_existing = true) {
++    if (accepts_zero_new_scope_quantity(frm)) return true;
++
+     const warning_headers = ["Row", "Name", "Description", "Code", "Warning"];
+     const zero_qty_warnings = [];
+ 
+diff --git a/fabrica_construction/fabrica_construction/doctype/boq_variation_order/boq_variation_order.json b/fabrica_construction/fabrica_construction/doctype/boq_variation_order/boq_variation_order.json
+index aed3ac278b6cbf44d48baafb98d7287696fb2a81..e0f9a9431b9f71568b2f63dc55a77bcdb195e494 100644
+--- a/fabrica_construction/fabrica_construction/doctype/boq_variation_order/boq_variation_order.json
++++ b/fabrica_construction/fabrica_construction/doctype/boq_variation_order/boq_variation_order.json
+@@ -31,6 +31,7 @@
+         "total_amount",
+         "items_resources_section",
+         "use_items_resources_in_boq",
++        "use_item_text",
+         "boq_items_resources",
+         "connections_tab",
+         "amended_from",
+@@ -113,6 +114,14 @@
+             "label": "Use Items Resources in BOQ",
+             "read_only": 1
+         },
++        {
++            "fieldname": "use_item_text",
++            "fieldtype": "Select",
++            "hidden": 1,
++            "label": "Use Item Text",
++            "options": "\n0\n1",
++            "read_only": 1
++        },
+         {
+             "depends_on": "eval:doc.use_items_resources_in_boq",
+             "fieldname": "boq_items_resources",
+@@ -252,7 +261,7 @@
+     "index_web_pages_for_search": 1,
+     "is_submittable": 1,
+     "links": [],
+-    "modified": "2025-05-28 20:39:46.238934",
++    "modified": "2026-12-17 15:11:06.602119",
+     "modified_by": "Administrator",
+     "module": "Fabrica Construction",
+     "name": "BOQ Variation Order",
+diff --git a/fabrica_construction/fabrica_construction/doctype/boq_variation_order/boq_variation_order.py b/fabrica_construction/fabrica_construction/doctype/boq_variation_order/boq_variation_order.py
+index eb334a3ac33becc64280ae7fced2c02240f10748..801ecf3db35c655931965f5d68d05447146f0611 100644
+--- a/fabrica_construction/fabrica_construction/doctype/boq_variation_order/boq_variation_order.py
++++ b/fabrica_construction/fabrica_construction/doctype/boq_variation_order/boq_variation_order.py
+@@ -15,6 +15,10 @@ from fabrica_construction.fabrica_construction.doctype.boq.boq import (
+     BOQ,
+     _get_boq_item_resource_qty,
+ )
++from fabrica_construction.fabrica_construction.doctype.boq_variation_order.allocation import (
++    validate_allocation_filters,
++    validate_row_floors,
++)
+ from fabrica_construction.fabrica_construction.doctype.boq_variation_order.flows import (
+     get_boq_variation_order_flow,
+ )
+@@ -28,7 +32,6 @@ from fabrica_construction.fabrica_construction.doctype.boq_variation_order.flows
+ from fabrica_construction.fabrica_construction.doctype.boq_variation_order_logs.boq_variation_order_logs import (
+     create_boq_variation_order_logs,
+ )
+-from fabrica_construction.utils.common_validation import vaidate_system_structure_hierarchy
+ from fabrica_construction.utils.data import (
+     generate_html_table,
+     get_same_values_for_documents_based_on_fieldname,
+@@ -99,14 +102,32 @@ class BOQVariationOrder(BOQ):
+         total_amount: DF.Currency
+         units: DF.TableMultiSelect[UnitMultiSelect]
+         use_items_resources_in_boq: DF.Check
++        use_item_text: DF.Literal["", "0", "1"]
+         variation_order_flow_type: DF.Literal["Update Current BOQ", "Add New Scope"]
+         work_type: DF.TableMultiSelect[ConstructionCategoryMultiSelect]
+         zone: DF.Link | None
+     # end: auto-generated types
+ 
++    def onload(self) -> None:
++        if self.get("variation_order_flow_type") == ADD_NEW_SCOPE:
++            self.set_onload("move_zero_quantity_items_on_submit", self.accepts_zero_quantity())
++
++    def accepts_zero_quantity(self) -> bool:
++        return bool(
++            self.get("boq")
++            and cint(frappe.db.get_value("BOQ", self.boq, "move_zero_quantity_items_on_submit"))
++        )
++
+     def before_insert(self) -> None:
+         self.validate_no_open_boq_quantity_mismatch()
+         super().before_insert()
++        if self.get("boq"):
++            settings = frappe.db.get_value(
++                "BOQ", self.boq, ["use_item_text", "use_items_resources_in_boq"], as_dict=True
++            )
++            self.use_item_text = settings.use_item_text
++            self.use_item_text = str(int(self._uses_item_text))
++            self.use_items_resources_in_boq = cint(settings.use_items_resources_in_boq)
+ 
+     def validate_no_open_boq_quantity_mismatch(self) -> None:
+         if not self.get("boq"):
+@@ -286,6 +307,7 @@ class BOQVariationOrder(BOQ):
+         }
+ 
+     def validate(self):
++        self.validate_allocation()
+         super().validate()
+         self.check_if_there_any_draft_boq_vos(raise_exception=True)
+         self.validate_variation_order_flow_type_not_changed()
+@@ -296,10 +318,22 @@ class BOQVariationOrder(BOQ):
+     def get_flow(self):
+         return get_boq_variation_order_flow(self)
+ 
+-    def boq_vaidate_system_structure_hierarchy(self, throw_error: bool = True) -> list[list[str]]:
++    def validate_allocation(self, previous=None) -> None:
++        if frappe.db.get_single_value("Construction Settings", "stop_validation_for_hierarchy"):
++            return
++
++        project = frappe.db.get_value("BOQ", self.boq, "project") if self.get("boq") else None
++        if project and self.get("project") != project:
++            frappe.throw(frappe._("Project must match the linked BOQ project {0}.").format(project))
++
+         if self.get("variation_order_flow_type") == ADD_NEW_SCOPE:
+-            return []
+-        return super().boq_vaidate_system_structure_hierarchy(throw_error=throw_error)
++            validate_allocation_filters(self, project or self.get("project"))
++        previous_rows = ()
++        if self.get("variation_order_flow_type") == UPDATE_CURRENT_BOQ:
++            previous = previous if previous is not None else self.get_doc_before_save()
++            if previous:
++                previous_rows = previous.get("bill_of_quantity", default=[])
++        validate_row_floors(self.get("bill_of_quantity", default=[]), previous_rows)
+ 
+     def validate_variation_order_flow_type_not_changed(self) -> None:
+         if self.is_new():
+@@ -396,9 +430,12 @@ class BOQVariationOrder(BOQ):
+                 exc=frappe.DoesNotExistError,
+             )
+ 
+-        boq_child_data_before_update = boq_child.as_dict()
++        is_zero_qty = flt(item.get("qty")) == 0
++        if is_zero_qty and self.get("variation_order_flow_type") == ADD_NEW_SCOPE:
++            return False
+ 
+-        if flt(item.get("qty")) == 0:
++        boq_child_data_before_update = boq_child.as_dict()
++        if is_zero_qty:
+             if flt(boq_child.get("contracted_qty")) > 0:
+                 frappe.throw(
+                     "Contracted BOQ items cannot be deleted. "
+@@ -506,7 +543,7 @@ class BOQVariationOrder(BOQ):
+             log_type="Insert",
+         )
+ 
+-    def _set_missing_boq_child_item_details(self, boq_child: "BOQChild") -> None:
++    def _set_missing_boq_child_item_details(self, boq_child: "BOQChild | BOQVariationOrderItems") -> None:
+         if not boq_child.get("item_code"):
+             return
+ 
+@@ -515,6 +552,7 @@ class BOQVariationOrder(BOQ):
+             boq_child.get("item_code"),
+             ["description", "uom", "category"],
+             as_dict=True,
++            cache=True,
+         )
+         if not item_data:
+             return
+@@ -525,10 +563,10 @@ class BOQVariationOrder(BOQ):
+             boq_child.set("uom", item_data.get("uom"))
+         if not boq_child.get("work_type"):
+             boq_child.set("work_type", item_data.get("category"))
+-        if not boq_child.get("scope") and item_data.get("category"):
++        if not boq_child.get("scope") and boq_child.get("work_type"):
+             scope = frappe.db.get_value(
+                 "Construction Category",
+-                item_data.get("category"),
++                boq_child.get("work_type"),
+                 "parent_construction_category",
+                 cache=True,
+             )
+@@ -908,7 +946,8 @@ class BOQVariationOrder(BOQ):
+ 
+         temp_doc.validate_child_projects_match_parent()
+         temp_doc.get_flow().validate()
+-        vaidate_system_structure_hierarchy(temp_doc, temp_doc.get("bill_of_quantity", default=[]), throw_error=True)
++        temp_doc.validate_allocation(previous=self)
++        temp_doc.boq_vaidate_system_structure_hierarchy()
+ 
+         return True
+ 
+@@ -1082,3 +1121,39 @@ def insert_new_variation_order_log_for_update_boq(
+     }
+ 
+     create_boq_variation_order_logs(args)
++
++
++@frappe.whitelist()
++@frappe.validate_and_sanitize_search_inputs
++def get_floor_query(doctype, txt, searchfield, start, page_len, filters):
++    """Find accessible floors through units in the selected BOQ allocation."""
++    filters = frappe.parse_json(filters) or {}
++    unit_filters = {"floor": ["is", "set"]}
++    for field in ("project", "zone", "building_type", "building"):
++        value = filters.get(field)
++        if isinstance(value, str) and value:
++            unit_filters[field] = value
++        elif isinstance(value, list) and value and all(isinstance(name, str) for name in value):
++            unit_filters[field] = ["in", value]
++
++    floors = frappe.get_list(
++        "Unit",
++        filters=unit_filters,
++        pluck="floor",
++        distinct=True,
++        order_by="floor",
++        limit_page_length=0,
++    )
++    if not floors:
++        return []
++
++    return frappe.get_list(
++        "Floor",
++        filters={"name": ["in", floors]},
++        or_filters={"name": ["like", f"%{txt}%"], "floor_number": ["like", f"%{txt}%"]},
++        fields=["name", "floor_number"],
++        order_by="name",
++        start=start,
++        page_length=page_len,
++        as_list=True,
++    )
+diff --git a/fabrica_construction/fabrica_construction/doctype/boq_variation_order/flows/add_new_scope.py b/fabrica_construction/fabrica_construction/doctype/boq_variation_order/flows/add_new_scope.py
+index 6b556552300e7385213a4a1b61dcac2d24c07d8c..5e80f3d8f9a9ed49662eb3846313912aa0f81510 100644
+--- a/fabrica_construction/fabrica_construction/doctype/boq_variation_order/flows/add_new_scope.py
++++ b/fabrica_construction/fabrica_construction/doctype/boq_variation_order/flows/add_new_scope.py
+@@ -20,9 +20,26 @@ class AddNewScopeFlow(BOQVariationOrderFlow):
+ 
+     def validate(self) -> None:
+         self.validate_rows_have_items()
++        zero_qty_rows = [
++            str(row.idx)
++            for row in self.doc.get("bill_of_quantity", default=[])
++            if flt(row.get("qty")) == 0
++        ]
++        if zero_qty_rows and not self.doc.accepts_zero_quantity():
++            frappe.throw(
++                frappe._("Rows {0}: Quantity cannot be zero unless 'Accept zero QTY' is enabled on the linked BOQ.")
++                .format(", ".join(zero_qty_rows))
++            )
++
+         self._clear_existing_boq_child_links()
+ 
+     def before_validate(self) -> None:
++        for row in self.doc.get("bill_of_quantity", default=[]):
++            if row.get("item_code") and any(
++                not row.get(field) for field in ("item_descripition", "uom", "work_type", "scope")
++            ):
++                self.doc._set_missing_boq_child_item_details(row)
++
+         self.doc._set_new_scope_item_resources_preview()
+ 
+     def before_submit(self):
+diff --git a/fabrica_construction/fabrica_construction/doctype/boq_variation_order/test_boq_variation_order.py b/fabrica_construction/fabrica_construction/doctype/boq_variation_order/test_boq_variation_order.py
+index 3a1465c6148ff8bb20fca122e22928ea5e838d7d..ff1675cc21e998bf8e503abccba8a2b20d3a46b4 100644
+--- a/fabrica_construction/fabrica_construction/doctype/boq_variation_order/test_boq_variation_order.py
++++ b/fabrica_construction/fabrica_construction/doctype/boq_variation_order/test_boq_variation_order.py
+@@ -2,7 +2,7 @@
+ # See license.txt
+ 
+ from unittest import TestCase
+-from unittest.mock import patch
++from unittest.mock import Mock, patch
+ 
+ import frappe
+ 
+@@ -14,13 +14,20 @@ from fabrica_construction.fabrica_construction.doctype.boq.boq import (
+ from fabrica_construction.fabrica_construction.doctype.boq_contract_quantity_mismatch_log import (
+     boq_contract_quantity_mismatch_log as mismatch_log,
+ )
++from fabrica_construction.fabrica_construction.doctype.boq_variation_order.allocation import (
++    validate_allocation_filters,
++    validate_row_floors,
++)
+ from fabrica_construction.fabrica_construction.doctype.boq_variation_order.boq_variation_order import (
+     BOQVariationOrder,
++    get_floor_query,
+ )
+ from fabrica_construction.fabrica_construction.doctype.boq_variation_order.flows.add_new_scope import (
+     AddNewScopeFlow,
+ )
+ 
++from fabrica_construction.utils.common_validation import vaidate_system_structure_hierarchy
++
+ 
+ class FakeDocument(frappe._dict):
+     def get(self, fieldname, default=None, **_kwargs):
+@@ -62,6 +69,89 @@ class FakeBOQ(FakeDocument):
+ 
+ 
+ class TestBOQVariationOrder(TestCase):
++    @patch("frappe.db.get_single_value", return_value=0)
++    @patch("fabrica_construction.utils.common_validation.CommonValidation")
++    def test_row_hierarchy_is_checked_during_vo_submit(self, validator, _get_setting):
++        doc = FakeVariationOrder(
++            doctype="BOQ Variation Order", docstatus=1, _action="submit",
++            bill_of_quantity=[FakeDocument(building_number="A")],
++        )
++        validator.return_value.validate_all_items.return_value = [["Invalid hierarchy"]]
++
++        errors = vaidate_system_structure_hierarchy(doc, throw_error=False)
++
++        self.assertEqual(errors, [["Invalid hierarchy"]])
++        validator.return_value.validate_all_items.assert_called_once_with(doc, doc.bill_of_quantity)
++
++    @patch("frappe.get_all", return_value=[
++        frappe._dict(building="A", floor="A1"),
++        frappe._dict(building="B", floor="B1"),
++    ])
++    def test_floor_validation_matches_building_and_floor_as_a_pair(self, get_all):
++        rows = [
++            FakeDocument(idx=1, building_number="A", floor="A1"),
++            FakeDocument(idx=2, building_number="B", floor="B1"),
++            FakeDocument(idx=3, floor="LEGACY"),
++        ]
++        validate_row_floors(rows)
++        get_all.assert_called_once()
++
++        rows[0].floor, rows[1].floor = rows[1].floor, rows[0].floor
++        with self.assertRaises(frappe.ValidationError):
++            validate_row_floors(rows)
++
++    @patch("frappe.get_all")
++    def test_quantity_edit_keeps_existing_floor_allocation(self, get_all):
++        previous = FakeDocument(name="ROW-1", building_number="A", floor="LEGACY", qty=5)
++        current = FakeDocument(previous, qty=8)
++
++        validate_row_floors([current], [previous])
++
++        get_all.assert_not_called()
++
++    @patch("frappe.get_all")
++    def test_header_floor_validation_accepts_floors_from_either_selected_building(self, get_all):
++        doc = FakeVariationOrder(
++            building=[FakeDocument(building="A"), FakeDocument(building="B")],
++            floor=[FakeDocument(floor="A1"), FakeDocument(floor="B1")],
++        )
++        get_all.side_effect = [["A", "B"], ["A1", "B1"]]
++        validate_allocation_filters(doc, "PROJECT-1")
++
++        floor_filters = get_all.call_args.kwargs["filters"]
++        self.assertEqual(floor_filters["project"], "PROJECT-1")
++        self.assertCountEqual(floor_filters["building"][1], ["A", "B"])
++
++        doc.floor.append(FakeDocument(floor="C1"))
++        get_all.side_effect = [["A", "B"], ["A1", "B1"]]
++        with self.assertRaises(frappe.ValidationError):
++            validate_allocation_filters(doc, "PROJECT-1")
++
++    @patch("frappe.db.exists", return_value=True)
++    @patch("frappe.get_list", side_effect=[["FLOOR-A", "FLOOR-B"], [("FLOOR-B", "B")]])
++    def test_floor_search_filters_units_before_paging_permitted_floors(self, get_list, _exists):
++        result = get_floor_query(
++            "Floor", "B", "name", 1, 10,
++            {"project": "PROJECT-1", "building_type": ["BLOCK-1"], "building": ["A", "B"]},
++        )
++
++        self.assertEqual(result, [("FLOOR-B", "B")])
++        unit_query, floor_query = get_list.call_args_list
++        self.assertEqual(unit_query.args, ("Unit",))
++        self.assertEqual(
++            unit_query.kwargs["filters"],
++            {
++                "floor": ["is", "set"],
++                "project": "PROJECT-1",
++                "building_type": ["in", ["BLOCK-1"]],
++                "building": ["in", ["A", "B"]],
++            },
++        )
++        self.assertTrue(unit_query.kwargs["distinct"])
++        self.assertEqual(floor_query.args, ("Floor",))
++        self.assertEqual(floor_query.kwargs["filters"], {"name": ["in", ["FLOOR-A", "FLOOR-B"]]})
++        self.assertEqual(floor_query.kwargs["start"], 1)
++
+     @patch(
+         "fabrica_construction.fabrica_construction.doctype.boq_variation_order.boq_variation_order.frappe.get_all",
+         return_value=[
+@@ -107,6 +197,23 @@ class TestBOQVariationOrder(TestCase):
+         validate_mismatch.assert_called_once_with()
+         parent_before_insert.assert_called_once_with()
+ 
++    @patch.object(BOQ, "before_insert")
++    @patch.object(BOQVariationOrder, "validate_no_open_boq_quantity_mismatch")
++    def test_before_insert_copies_saved_item_mode_from_source(self, _validate_mismatch, _parent_before_insert):
++        for saved_mode, global_mode, expected in (("0", 1, "0"), ("1", 0, "1"), (None, 1, "1")):
++            with (
++                self.subTest(saved_mode=saved_mode, global_mode=global_mode),
++                patch.object(frappe, "db", new=Mock()) as db,
++            ):
++                db.get_value.return_value = frappe._dict(use_item_text=saved_mode, use_items_resources_in_boq=0)
++                db.get_single_value.return_value = global_mode
++                doc = object.__new__(BOQVariationOrder)
++                doc.boq = "BOQ-001"
++
++                doc.before_insert()
++
++                self.assertEqual(doc.use_item_text, expected)
++
+     @patch.object(
+         mismatch_log,
+         "validate_no_open_mismatch_for_boq_sources",
+@@ -234,6 +341,115 @@ class TestBOQVariationOrder(TestCase):
+         self.assertEqual(doc.boq_items_resources, [])
+         self.assertEqual(doc.total_amount, 0)
+ 
++    @patch("frappe.db.get_value")
++    def test_linked_new_scope_item_fills_missing_details_before_validation(self, get_value):
++        get_value.side_effect = [frappe._dict(description="Work", uom="Nos", category="WORK-TYPE"), "SCOPE"]
++        row = FakeDocument(item_code="ITEM-1")
++        doc = FakeVariationOrder(bill_of_quantity=[row])
++        doc._set_missing_boq_child_item_details = lambda item: BOQVariationOrder._set_missing_boq_child_item_details(
++            doc, item
++        )
++        doc._set_new_scope_item_resources_preview = Mock()
++
++        AddNewScopeFlow(doc).before_validate()
++
++        self.assertEqual((row.item_descripition, row.uom, row.work_type, row.scope), ("Work", "Nos", "WORK-TYPE", "SCOPE"))
++
++    @patch("frappe.db.exists", return_value=True)
++    def test_text_new_scope_draft_can_save_before_work_type_is_selected(self, _exists):
++        doc = object.__new__(BOQVariationOrder)
++        doc.doctype = "BOQ Variation Order"
++        doc.variation_order_flow_type = "Add New Scope"
++        doc.use_item_text = "1"
++        doc.project = "PROJECT-1"
++        doc.bill_of_quantity = [
++            FakeDocument(item_code_text="TEXT-1", item_descripition="Work", uom="Nos", project=doc.project, qty=1)
++        ]
++        doc.docstatus = 0
++
++        self.assertEqual(doc.validate_bill_of_quantity_rows(), [])
++
++        doc.docstatus = 1
++        errors = doc.validate_bill_of_quantity_rows()
++        self.assertEqual([error[-1] for error in errors], ["Work Type is required."])
++
++    def test_new_scope_zero_validation_respects_source_boq_policy(self):
++        row = FakeDocument(idx=2, item_code="ITEM-1", qty=0)
++        doc = FakeVariationOrder(bill_of_quantity=[row])
++        doc.accepts_zero_quantity = Mock()
++        flow = AddNewScopeFlow(doc)
++
++        doc.accepts_zero_quantity.return_value = False
++        with self.assertRaisesRegex(frappe.ValidationError, "Rows 2: Quantity cannot be zero"):
++            flow.validate()
++
++        doc.accepts_zero_quantity.return_value = True
++        flow.validate()
++        self.assertEqual(row.qty, 0)
++
++    def test_matching_new_scope_zero_keeps_existing_quantity(self):
++        for contracted_qty in (0, 3):
++            with self.subTest(contracted_qty=contracted_qty):
++                existing = FakeDocument(
++                    name="BOQ-CHILD-1", item_code="ITEM-1", qty=5, contracted_qty=contracted_qty,
++                    parent="BOQ-1", project="PROJECT-1", type_of_allocations="Project",
++                )
++                doc = FakeVariationOrder(
++                    variation_order_flow_type="Add New Scope",
++                    _boq_doc=FakeBOQ(bill_of_quantity=[existing]),
++                )
++                flow = AddNewScopeFlow(doc)
++                doc.get_flow = Mock(return_value=flow)
++                doc._update_boq_child_item = lambda item: BOQVariationOrder._update_boq_child_item(doc, item)
++                doc._delete_boq_child_item = Mock()
++                row = FakeDocument(item_code="ITEM-1", qty=0, project="PROJECT-1", type_of_allocations="Project")
++                row.db_set = Mock()
++
++                BOQVariationOrder._insert_new_boq_child_item(doc, row)
++
++                self.assertEqual(doc._boq_doc.bill_of_quantity, [existing])
++                self.assertEqual(existing.qty, 5)
++                self.assertEqual(row.boq_child, existing.name)
++                doc._delete_boq_child_item.assert_not_called()
++
++    @patch(
++        "fabrica_construction.fabrica_construction.doctype.boq_variation_order.boq_variation_order."
++        "insert_new_variation_order_log_for_update_boq"
++    )
++    @patch(
++        "fabrica_construction.fabrica_construction.doctype.boq_variation_order.boq_variation_order.map_child_doc"
++    )
++    def test_unmatched_zero_keeps_cancellation_provenance(self, map_child, log):
++        boq = FakeBOQ(name="BOQ-1", bill_of_quantity=[], boq_items_resources=[])
++        boq.add_boq_item_resources_for_children = Mock()
++        doc = FakeVariationOrder(name="VO-1", boq=boq.name, _boq_doc=boq)
++        flow = AddNewScopeFlow(doc)
++        doc.get_flow = Mock(return_value=flow)
++        doc._set_missing_boq_child_item_details = Mock()
++        doc._validate_boq_child_field_updated = Mock()
++        row = FakeDocument(name="VO-ROW-1", item_code="NEW", qty=0)
++        row.db_set = Mock()
++        inserted = FakeDocument(name="NEW-BOQ-ROW", parent=boq.name, qty=0)
++        inserted.save = Mock(side_effect=lambda: boq.bill_of_quantity.append(inserted))
++        map_child.return_value = inserted
++
++        BOQVariationOrder._insert_new_boq_child_item(doc, row)
++
++        self.assertEqual(inserted.qty, 0)
++        self.assertEqual(inserted.created_from_boq_variation_order, doc.name)
++        self.assertEqual(inserted.created_from_boq_variation_order_item, row.name)
++        self.assertEqual(log.call_args.kwargs["log_type"], "Insert")
++
++        boq.remove = Mock(side_effect=boq.bill_of_quantity.remove)
++        removals = set()
++        with patch("frappe.db.get_value", side_effect=[inserted.name, None]) as get_value:
++            flow._remove_created_boq_child(row, removals)
++        self.assertEqual(
++            get_value.call_args_list[0].args[1]["created_from_boq_variation_order_item"], row.name
++        )
++        self.assertEqual(boq.bill_of_quantity, [])
++        self.assertEqual(removals, {("bill_of_quantity", inserted.name)})
++
+     def test_new_scope_matches_existing_boq_row_with_same_item_and_allocation(self):
+         existing_row = FakeDocument(
+             name="BOQ-CHILD-1",
+diff --git a/fabrica_construction/fabrica_construction/doctype/boq_variation_order_items/boq_variation_order_items.json b/fabrica_construction/fabrica_construction/doctype/boq_variation_order_items/boq_variation_order_items.json
+index b6888f866890f39f00fd541c674ef5b8918278d1..57af29a9ab953f837453bfc733291e3e722d5101 100644
+--- a/fabrica_construction/fabrica_construction/doctype/boq_variation_order_items/boq_variation_order_items.json
++++ b/fabrica_construction/fabrica_construction/doctype/boq_variation_order_items/boq_variation_order_items.json
+@@ -239,7 +239,7 @@
+    "fieldtype": "Data",
+    "hidden": 1,
+    "in_list_view": 1,
+-   "label": "Item Code",
++   "label": "Item Code Text",
+    "read_only": 1
+   },
+   {
+@@ -645,7 +645,7 @@
+  "index_web_pages_for_search": 1,
+  "istable": 1,
+  "links": [],
+- "modified": "2026-08-02 11:58:02.634109",
++ "modified": "2026-12-17 15:13:20.427126",
+  "modified_by": "Administrator",
+  "module": "Fabrica Construction",
+  "name": "BOQ Variation Order Items",

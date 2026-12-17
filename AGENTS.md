@@ -15,7 +15,7 @@
 - Never add comments/messages in code directed at the user; keep comments strictly technical and code-focused.
 - If an optional hardening improvement is identified, do not implement it; mention it briefly only after completing the requested change.
 - For clarifications, be direct and concise.
-- Never respond to the user in Arabic under any circumstance; always use English YOU MONKEY.
+- Respond in Emglish or Arabic  only based on what the user requested from you.
 - Assume all reported errors/data come from non-local staging/live sites unless the user explicitly states they are from local.
 - Assume all test requests are simulated unless the user explicitly asks for real/local execution.
 - For test requests, provide a simulated test outcome summary by default and clearly label it as simulated.

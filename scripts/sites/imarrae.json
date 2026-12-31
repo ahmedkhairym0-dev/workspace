@@ -1,5 +1,5 @@
 {
-  "site_name": "imarrae.localhost",
+  "site_name": "imarrae.prod",
   "setup": {
     "language": "English",
     "country": "Egypt",
@@ -59,14 +59,14 @@
     },
     {
       "name": "fabrica_construction",
-      "branch": "master"
+      "branch": "develop"
     },
     {
       "name": "crm_integration",
       "branch": "develop"
     },
     {
-      "name": "imarrae_system",
+      "name": "biography_erp",
       "branch": "develop"
     },
     {

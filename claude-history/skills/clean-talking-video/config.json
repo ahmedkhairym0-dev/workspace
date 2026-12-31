@@ -1,0 +1,93 @@
+{
+  "_about": "Every threshold of the skill. Seconds unless the name says otherwise. Lines starting with _ are explanations.",
+
+  "tools": {
+    "_": "Two Python environments, because MediaPipe and faster-whisper are happier apart. ~ is allowed.",
+    "python_speech": "~/.local/share/montage-tools/bin/python",
+    "python_vision": "~/.local/share/montage-gaze/bin/python",
+    "face_model": "~/.local/share/montage-gaze/face_landmarker.task",
+    "whisper_model": "large-v3-turbo"
+  },
+
+  "pauses": {
+    "longer_than": 0.6,
+    "padding_before_speech": 0.2,
+    "padding_after_speech": 0.2,
+    "smallest_padding": 0.07,
+    "_smallest_padding": "when the eyes are already down inside the padding, it shrinks to this and no further",
+    "smallest_cut": 0.15,
+    "maybe_intentional_up_to": 1.0,
+    "_maybe_intentional": "a pause this short, after a question or an unfinished lead-in, with the eyes on the camera, goes to review instead of cut"
+  },
+
+  "speech": {
+    "_": "How speech is told from noise. below_voice_db: how far under the speaker's usual level a sound still counts as voice.",
+    "below_voice_db": 20,
+    "above_noise_db": 6,
+    "join_gap": 0.3,
+    "noisy_below_db": 18,
+    "noisy_margin": 0.12,
+    "_noisy": "voice less than this far above the background: only the voice detector is trusted, with this margin around it",
+    "second_pass": true,
+    "_second_pass": "listen to every stretch again on its own with a prompt that invites fillers; finds retakes the first pass skips"
+  },
+
+  "gaze": {
+    "longer_than": 0.3,
+    "frames_per_second": 10,
+    "_offsets": "distance from the speaker's own normal in this video (the middle value while they talk)",
+    "eyes_down_offset": 0.23,
+    "head_down_degrees": 10,
+    "head_turn_degrees": 11,
+    "eyes_side_offset": 0.26,
+    "speaking_overlap": 0.3,
+    "_speaking_overlap": "looking away over at least this much speech becomes a cover row"
+  },
+
+  "movement": {
+    "head_shift": 0.1,
+    "_head_shift": "sideways or up-down move of the nose, as a share of the picture, held for at least the time below",
+    "longer_than": 0.5,
+    "face_hidden_longer_than": 0.3
+  },
+
+  "fillers": {
+    "words": ["آ+ه*", "ا{2,}ه*", "أ{2,}", "إ+م+", "ا*م{2,}", "اممم*", "um+", "uh+", "uhm+", "erm*", "hm+", "mm+", "ah+"],
+    "steady_sound_longer_than": 0.45,
+    "_steady_sound": "a flat held sound inside speech; review only, because a stretched vowel sounds the same"
+  },
+
+  "retakes": {
+    "look_ahead_seconds": 60,
+    "smallest_words": 3,
+    "same_start": 0.65,
+    "repeated_share_to_cut": 0.7,
+    "repeated_share_to_review": 0.5
+  },
+
+  "scripture": {
+    "_": "After a lead-in such as (قال تعالى) short pauses are flagged instead of cut, for this long, until the exact range is protected",
+    "zone_seconds": 12,
+    "lead_ins": ["(النبي|الرسول|رسول الله)", "حديث", "قوله تعالي", "قال (الله|تعالي|ربنا|رسول|النبي)", "(ربنا|الله) (\\S+ ){0,3}(قال|بيقول|يقول)", "وسلم (\\S+ ){0,1}(قال|بيقول|يقول|اخبرنا)", "النبي (قال|بيقول|يقول)", "اعوذ بالله من", "بسم الله الرحمن", "كما قال", "الحديث بيقول", "الايه بتقول"]
+  },
+
+  "manual": { "search_either_side": 2.0 },
+
+  "merge_cuts_closer_than": 0.5,
+
+  "render": {
+    "zoom": 1.08,
+    "zoom_shortest_piece": 1.0,
+    "_zoom_shortest_piece": "a piece shorter than this keeps the zoom of the piece before it, so the picture does not flicker",
+    "audio_fade_ms": 15,
+    "last_fade_ms": 50,
+    "crf": 16,
+    "preset": "medium",
+    "audio_kbps": 256,
+    "mp3_kbps": 192,
+    "loudness_lufs": null,
+    "_loudness_lufs": "null leaves the level alone; -15 suits YouTube and reels"
+  },
+
+  "verify": { "gaze_check_seconds": 0.5, "sync_limit_ms": 20 }
+}

@@ -1,0 +1,62 @@
+#!/bin/bash
+# One entry point for the montage-styles skill; run it without arguments for the list of commands.
+HERE="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+export PATH="$HOME/.local/bin:$PATH" DO_NOT_TRACK=1
+VENV="$HOME/.local/share/montage-tools"; PY="$VENV/bin/python"
+HF="$HOME/.claude/skills/hyperframes/scripts/plugin-cli.mjs"
+usage() { cat <<'T'
+montage doctor                                   what is installed
+montage setup                                    install what is missing, for good, without sudo
+montage analyze VIDEO WORKDIR [--from S --to S --lang ar --model large-v3-turbo --no-speech]
+montage captions WORKDIR [--from S --to S --max 34 --out captions.json]      a draft, to be corrected by hand
+montage verse 12:4 [12:5 ...]                    verse text from two sources, words numbered
+montage cut PROJECT                              plan.json -> assets/ (run again when segments or b-roll change)
+montage build PROJECT                            plan.json -> index.html, and what to look at
+montage check PROJECT                            layout, contrast and timing problems
+montage shots PROJECT [1.5,8,20]                 stills -> PROJECT/shots-1.jpg ...; without seconds: one of every text on screen
+montage render PROJECT OUT.mp4 [draft|looks|delivery]
+montage verify PROJECT OUT.mp4                   length, size, sync, black frames -> PROJECT/final.jpg
+T
+}
+cmd="$1"; [ $# -gt 0 ] && shift
+project() { [ -f "$1/plan.json" ] || { echo "no plan.json in '$1'" >&2; exit 2; }; DIR="$(cd "$1" && pwd)"; }
+case "$cmd" in
+  doctor)
+    ok=1
+    have() { if "${@:3}" >/dev/null 2>&1; then echo "ok   $1"; else echo "MISS $1: $2"; ok=0; fi; }
+    have ffmpeg "montage setup" command -v ffmpeg
+    have ffprobe "montage setup" command -v ffprobe
+    have "python tools" "montage setup" "$PY" -I -c "import faster_whisper, PIL, numpy"
+    have node "install Node.js 22 or later, for example with nvm" command -v node
+    have "hyperframes skill" "npx skills add heygen-com/hyperframes -g -a claude-code -y" test -f "$HF"
+    [ $ok = 1 ] ;;
+  setup)
+    [ -x "$PY" ] || { if command -v uv >/dev/null; then uv venv -q "$VENV"; else python3 -m venv "$VENV"; fi; } || exit 1
+    if command -v uv >/dev/null; then uv pip install -q -p "$PY" static-ffmpeg faster-whisper pillow numpy; else "$PY" -m pip install -q static-ffmpeg faster-whisper pillow numpy; fi || exit 1
+    mkdir -p "$HOME/.local/bin"
+    { command -v ffmpeg && command -v ffprobe; } >/dev/null || "$PY" -I -c "
+import os
+from static_ffmpeg import run
+for src, n in zip(run.get_or_fetch_platform_executables_else_raise(), ('ffmpeg', 'ffprobe')):
+    d = os.path.expanduser('~/.local/bin/' + n)
+    os.path.exists(d) or os.symlink(src, d)"
+    "$HERE/montage" doctor ;;
+  analyze|captions|verse) exec "$PY" "$HERE/$cmd.py" "$@" ;;
+  cut|build|verify) project "$1"; shift; exec "$PY" "$HERE/$cmd.py" "$DIR" "$@" ;;
+  check)   # build.py keeps 9:16 text inside its own band (TOP/BOT there), so the stricter built-in zone is off
+    project "$1"; cd "$DIR" && node "$HF" check --json --safe-zone off 2>/dev/null | "$PY" -I "$HERE/findings.py" ;;
+  shots)
+    project "$1"; cd "$DIR" || exit 1
+    at="${2:-$(cat shots.txt 2>/dev/null)}"; [ -n "$at" ] || { echo "run montage build first, or give the seconds: montage shots PROJECT 1.5,8,20" >&2; exit 2; }
+    log="$(node "$HF" snapshot --at "$at" 2>&1)" || { echo "$log" | tail -15 >&2; exit 1; }
+    "$PY" -I "$HERE/tile.py" "$DIR" ;;
+  render)
+    project "$1"; [ -n "$2" ] || { echo "give the output file: montage render PROJECT OUT.mp4" >&2; exit 2; }
+    out="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"
+    [ -e "$out" ] && { echo "$out exists; choose another name" >&2; exit 2; }
+    fps="$("$PY" -c "import sys; sys.path.insert(0, sys.argv[1]); from plan import Plan; print(Plan(sys.argv[2]).fps)" "$HERE" "$DIR")" || exit 1
+    cd "$DIR" && log="$(node "$HF" render --quality "${3:-looks}" --fps "$fps" -o "$out" 2>&1)"
+    [ -s "$out" ] || { echo "$log" | tail -25 >&2; exit 1; }
+    echo "$out"; echo "$log" | grep -m1 "rendered in" ;;
+  *) usage ;;
+esac
